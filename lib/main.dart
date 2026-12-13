@@ -3,7 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'app_theme.dart';
-import 'sign_in.dart';
+import 'welcome.dart';
 
 void main() {
   LicenseRegistry.addLicense(() async* {
@@ -22,7 +22,7 @@ class TongoPayApp extends StatelessWidget {
       title: 'TongoPay',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.light,
-      home: const SignInScreen(),
+      home: const WelcomeGate(),
     );
   }
 }

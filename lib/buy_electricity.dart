@@ -5,9 +5,8 @@ import 'package:material_ui/material_ui.dart';
 import 'api.dart';
 import 'app_components.dart';
 import 'app_theme.dart';
-import 'purchase_ui.dart';
 import 'transaction_result_screen.dart';
-import 'pin_keypad_field.dart';
+import 'wallet_payment_page.dart';
 import 'pending_bill_purchase.dart';
 
 class BuyElectricityScreen extends StatefulWidget {
@@ -36,7 +35,6 @@ class _BuyElectricityScreenState extends State<BuyElectricityScreen> {
   final _form = GlobalKey<FormState>();
   final _meter = TextEditingController();
   final _amount = TextEditingController();
-  final _pin = TextEditingController();
   List<Map<String, dynamic>> _providers = [];
   Map<String, dynamic>? _provider;
   Map<String, dynamic>? _verifiedCustomer;
@@ -47,6 +45,7 @@ class _BuyElectricityScreenState extends State<BuyElectricityScreen> {
   String? _notice;
   final _scroll = ScrollController();
   bool _loading = true;
+  bool _catalogueFailed = false;
   bool _verifying = false;
   bool _buying = false;
   bool _available = true;
@@ -81,12 +80,18 @@ class _BuyElectricityScreenState extends State<BuyElectricityScreen> {
     _scroll.dispose();
     _meter.dispose();
     _amount.dispose();
-    _pin.dispose();
     super.dispose();
   }
 
   Future<void> _loadProviders({bool forceRefresh = false}) async {
+    if (forceRefresh &&
+        (_loading || _verifying || _buying || _purchaseReference != null)) {
+      return;
+    }
     setState(() {
+      _catalogueFailed = false;
+      _notice = null;
+      _clearVerification();
       _loading = true;
       _error = null;
     });
@@ -121,6 +126,9 @@ class _BuyElectricityScreenState extends State<BuyElectricityScreen> {
       if (mounted) {
         setState(() {
           _error = failure.message;
+          _catalogueFailed = true;
+          _available = false;
+          _purchaseAvailable = false;
           _loading = false;
         });
       }
@@ -182,10 +190,15 @@ class _BuyElectricityScreenState extends State<BuyElectricityScreen> {
         int.parse((parts.length > 1 ? parts[1] : '').padRight(2, '0'));
   }
 
+  int? get _minimumAmount => _provider?['minimum_amount'] as int?;
+
   int? _quotedPrice(int faceValue) {
     final bps = _provider?['customer_fee_bps'];
     if (bps is! int || bps < 0) return null;
-    return faceValue + ((faceValue * bps + 9999) ~/ 10000);
+    final fixed = _provider?['customer_fixed_fee'];
+    return faceValue +
+        (fixed is int ? fixed : 0) +
+        ((faceValue * bps + 9999) ~/ 10000);
   }
 
   String _newReference() {
@@ -215,7 +228,6 @@ class _BuyElectricityScreenState extends State<BuyElectricityScreen> {
     final status = existing['status'] as String? ?? 'pending';
     if (status != 'pending') {
       _clearVerification();
-      _pin.clear();
       _purchaseReference = null;
       await PendingBillPurchase.clear(widget.userId, 'electricity');
     }
@@ -230,7 +242,6 @@ class _BuyElectricityScreenState extends State<BuyElectricityScreen> {
   }
 
   void _showResult(Map<String, dynamic> item) {
-    _pin.clear();
     final owner = widget.userId;
     showTransactionResult(
       context,
@@ -259,21 +270,46 @@ class _BuyElectricityScreenState extends State<BuyElectricityScreen> {
     }
     if (_validationId == null || !_form.currentState!.validate()) return;
     final faceValue = _faceValueKobo();
-    final quoted = faceValue == null ? null : _quotedPrice(faceValue);
-    if (faceValue == null || quoted == null) return;
+    if (faceValue == null) return;
+    setState(() => _buying = true);
+    Map<String, dynamic> quote;
+    try {
+      quote = await widget.api.send(
+        'POST',
+        'electricity/quote',
+        token: widget.token,
+        body: {'face_value': '$faceValue', 'validation_id': _validationId!},
+      );
+    } on ApiFailure catch (failure) {
+      if (mounted) setState(() => _error = failure.message);
+      return;
+    } finally {
+      if (mounted) setState(() => _buying = false);
+    }
+    if (!mounted) return;
+    final quoted = quote['total'];
+    final quoteReference = quote['quote_reference'];
+    if (quoted is! int || quoteReference is! String) {
+      setState(() => _error = 'The electricity quote is unavailable.');
+      return;
+    }
 
     final customer = _verifiedCustomer!;
-    final confirmed = await confirmPurchase(
-      context,
-      title: 'Review electricity payment',
-      service: customer['provider']?.toString() ?? 'Electricity',
-      customer: customer['customer_name']?.toString(),
-      recipient: customer['meter_number']?.toString() ?? _meter.text.trim(),
-      faceValue: faceValue,
-      total: quoted,
-      action: 'Pay bill',
+    final paymentPin = await Navigator.of(context).push<String>(
+      MaterialPageRoute(
+        builder: (_) => WalletPaymentPage(
+          title: 'Pay for electricity',
+          serviceLabel: 'Electricity provider',
+          bundle: customer['provider']?.toString() ?? 'Electricity',
+          customer: customer['customer_name']?.toString(),
+          recipient: customer['meter_number']?.toString() ?? _meter.text.trim(),
+          faceValue: faceValue,
+          total: quoted,
+          owner: widget.userId,
+        ),
+      ),
     );
-    if (confirmed != true || !mounted || _buying) return;
+    if (paymentPin == null || !mounted || _buying) return;
 
     final retrying = _purchaseReference != null;
 
@@ -302,7 +338,8 @@ class _BuyElectricityScreenState extends State<BuyElectricityScreen> {
           'validation_id': _validationId!,
           'amount': _amount.text.trim(),
           'quoted_price': '$quoted',
-          'pin': _pin.text,
+          'quote_reference': quoteReference,
+          'pin': paymentPin,
         },
       );
       if (!mounted) return;
@@ -312,7 +349,6 @@ class _BuyElectricityScreenState extends State<BuyElectricityScreen> {
         'kind': 'purchase',
         'service': 'electricity',
       };
-      _pin.clear();
       final status = result['status'] as String? ?? 'pending';
       if (status != 'pending') {
         _clearVerification();
@@ -345,7 +381,7 @@ class _BuyElectricityScreenState extends State<BuyElectricityScreen> {
     body: _loading
         ? const Padding(
             padding: AppTheme.pagePadding,
-            child: LoadingSkeleton(label: 'Loading service'),
+            child: LoadingSkeleton(label: 'Loading electricity companies'),
           )
         : RefreshIndicator(
             onRefresh: () => _loadProviders(forceRefresh: true),
@@ -374,6 +410,18 @@ class _BuyElectricityScreenState extends State<BuyElectricityScreen> {
                   _ElectricityMessage(
                     _notice!,
                     warning: !_available || !_purchaseAvailable,
+                  ),
+                if ((_catalogueFailed ||
+                        !_available ||
+                        !_purchaseAvailable ||
+                        _providers.isEmpty) &&
+                    _purchaseReference == null)
+                  OutlinedButton.icon(
+                    onPressed: _verifying || _buying
+                        ? null
+                        : () => _loadProviders(forceRefresh: true),
+                    icon: const Icon(Icons.refresh),
+                    label: const Text('Refresh availability'),
                   ),
                 if (_purchaseReference != null)
                   OutlinedButton.icon(
@@ -404,69 +452,88 @@ class _BuyElectricityScreenState extends State<BuyElectricityScreen> {
                       _buying ? 'Checking payment...' : 'Check payment status',
                     ),
                   ),
-                DropdownButtonFormField<Map<String, dynamic>>(
-                  initialValue: _provider,
-                  decoration: const InputDecoration(
-                    labelText: 'Electricity provider',
+                _section('Meter details', Icons.bolt_outlined, [
+                  DropdownButtonFormField<Map<String, dynamic>>(
+                    isExpanded: true,
+                    initialValue: _provider,
+                    decoration: const InputDecoration(
+                      labelText: 'Electricity provider',
+                    ),
+                    items: [
+                      for (final provider in _providers)
+                        DropdownMenuItem(
+                          value: provider,
+                          child: Text(
+                            provider['name'] as String? ?? 'Provider',
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                    ],
+                    onChanged: _verifying || _buying || !_available
+                        ? null
+                        : (value) => setState(() {
+                            _provider = value;
+                            _clearVerification();
+                            _notice = null;
+                          }),
                   ),
-                  items: [
-                    for (final provider in _providers)
-                      DropdownMenuItem(
-                        value: provider,
-                        child: Text(provider['name'] as String? ?? 'Provider'),
-                      ),
+                  const SizedBox(height: 14),
+                  if (_minimumAmount case final int minimum) ...[
+                    Text(
+                      'Minimum payment: ${formatNaira(minimum)}',
+                      style: Theme.of(context).textTheme.bodyMedium,
+                    ),
+                    const SizedBox(height: 12),
                   ],
-                  onChanged: _verifying || _buying || !_available
-                      ? null
-                      : (value) => setState(() {
-                          _provider = value;
-                          _clearVerification();
-                          _notice = null;
-                        }),
-                ),
-                const SizedBox(height: 14),
-                TextField(
-                  controller: _meter,
-                  enabled: !_verifying && !_buying,
-                  keyboardType: TextInputType.number,
-                  maxLength: 15,
-                  decoration: const InputDecoration(labelText: 'Meter number'),
-                  onChanged: (_) => setState(() {
-                    _clearVerification();
-                    _notice = null;
-                  }),
-                ),
-                DropdownButtonFormField<String>(
-                  initialValue: _meterType,
-                  decoration: const InputDecoration(labelText: 'Meter type'),
-                  items: const [
-                    DropdownMenuItem(value: '1', child: Text('Prepaid')),
-                    DropdownMenuItem(value: '2', child: Text('Postpaid')),
-                  ],
-                  onChanged: _verifying || _buying
-                      ? null
-                      : (value) => setState(() {
-                          _meterType = value ?? '1';
-                          _clearVerification();
-                          _notice = null;
-                        }),
-                ),
-                const SizedBox(height: 10),
-                OutlinedButton.icon(
-                  onPressed:
-                      _verifying || _buying || !_available || _provider == null
-                      ? null
-                      : _verifyMeter,
-                  icon: _verifying
-                      ? const SizedBox.square(
-                          dimension: 18,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Icons.verified_user_outlined),
-                  label: Text(
-                    _verifying ? 'Verifying meter...' : 'Verify meter',
+                  TextField(
+                    controller: _meter,
+                    enabled: !_verifying && !_buying,
+                    keyboardType: TextInputType.number,
+                    maxLength: 15,
+                    decoration: const InputDecoration(
+                      labelText: 'Meter number',
+                      prefixIcon: Icon(Icons.numbers),
+                    ),
+                    onChanged: (_) => setState(() {
+                      _clearVerification();
+                      _notice = null;
+                    }),
                   ),
-                ),
+                  DropdownButtonFormField<String>(
+                    initialValue: _meterType,
+                    decoration: const InputDecoration(labelText: 'Meter type'),
+                    items: const [
+                      DropdownMenuItem(value: '1', child: Text('Prepaid')),
+                      DropdownMenuItem(value: '2', child: Text('Postpaid')),
+                    ],
+                    onChanged: _verifying || _buying
+                        ? null
+                        : (value) => setState(() {
+                            _meterType = value ?? '1';
+                            _clearVerification();
+                            _notice = null;
+                          }),
+                  ),
+                  const SizedBox(height: 10),
+                  OutlinedButton.icon(
+                    onPressed:
+                        _verifying ||
+                            _buying ||
+                            !_available ||
+                            _provider == null
+                        ? null
+                        : _verifyMeter,
+                    icon: _verifying
+                        ? const SizedBox.square(
+                            dimension: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.verified_user_outlined),
+                    label: Text(
+                      _verifying ? 'Verifying meter...' : 'Verify meter',
+                    ),
+                  ),
+                ]),
                 if (_verifiedCustomer != null) ...[
                   const SizedBox(height: 12),
                   Card(
@@ -496,26 +563,31 @@ class _BuyElectricityScreenState extends State<BuyElectricityScreen> {
                   const SizedBox(height: 12),
                   Form(
                     key: _form,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
+                    child: _section(
+                      'Payment details',
+                      Icons.account_balance_wallet_outlined,
+                      [
                         TextFormField(
                           controller: _amount,
                           enabled: !_buying,
                           keyboardType: const TextInputType.numberWithOptions(
                             decimal: true,
                           ),
-                          decoration: const InputDecoration(
+                          decoration: InputDecoration(
                             labelText: 'Amount (₦)',
-                            hintText: '500',
+                            helperText: _minimumAmount == null
+                                ? null
+                                : 'Minimum: ${formatNaira(_minimumAmount!)}',
                           ),
                           validator: (value) {
                             final amount = _faceValueKobo();
-                            return amount != null &&
-                                    amount >= 10000 &&
-                                    amount <= 500000000
-                                ? null
-                                : 'Enter an amount between ₦100 and ₦5,000,000.';
+                            final minimum = _minimumAmount ?? 10000;
+                            if (amount != null &&
+                                amount >= minimum &&
+                                amount <= 500000000) {
+                              return null;
+                            }
+                            return 'Enter an amount between ${formatNaira(minimum)} and ${formatNaira(500000000)}.';
                           },
                         ),
                         if (_faceValueKobo() != null &&
@@ -526,19 +598,6 @@ class _BuyElectricityScreenState extends State<BuyElectricityScreen> {
                               'Total charge: ${formatNaira(_quotedPrice(_faceValueKobo()!)!)}',
                             ),
                           ),
-                        PinKeypadField(
-                          controller: _pin,
-                          enabled: !_buying && widget.hasTransactionPin,
-                          obscureText: true,
-                          decoration: const InputDecoration(
-                            labelText: 'Transaction PIN',
-                            counterText: '',
-                          ),
-                          validator: (value) =>
-                              RegExp(r'^[0-9]{4}$').hasMatch(value ?? '')
-                              ? null
-                              : 'Enter your 4-digit transaction PIN.',
-                        ),
                         const SizedBox(height: 10),
                         FilledButton.icon(
                           onPressed:
@@ -566,6 +625,31 @@ class _BuyElectricityScreenState extends State<BuyElectricityScreen> {
               ],
             ),
           ),
+  );
+  Widget _section(String title, IconData icon, List<Widget> fields) => Card(
+    margin: EdgeInsets.zero,
+    child: Padding(
+      padding: AppTheme.pagePadding,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(icon, color: tongoGreen),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  title,
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          ...fields,
+        ],
+      ),
+    ),
   );
 }
 

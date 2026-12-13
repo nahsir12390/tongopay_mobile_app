@@ -40,10 +40,16 @@ class _WalletFundingScreenState extends State<WalletFundingScreen>
   List<String> _gateways = [];
   String? _gateway;
   int? _balance;
+  int? _minimum;
+  int? _maximum;
+  bool? _bankTransferAvailable;
+  bool _testMode = false;
+  List<Map<String, dynamic>> _bankAccounts = [];
   String? _error;
   String? _notice;
   String? _reference;
   Uri? _checkoutUrl;
+  int? _requestedAmount;
   int? _walletAmount;
   int? _fundingFee;
   int? _payableAmount;
@@ -54,6 +60,7 @@ class _WalletFundingScreenState extends State<WalletFundingScreen>
   bool _checkoutLaunched = false;
   bool _openingCheckout = false;
   bool _restored = false;
+  bool _returningFromBankSetup = false;
 
   String get _provider => _providerName(_gateway);
 
@@ -102,6 +109,9 @@ class _WalletFundingScreenState extends State<WalletFundingScreen>
       setState(() {
         _reference = reference;
         _checkoutUrl = checkout;
+        _requestedAmount = saved['requested_amount'] is int
+            ? saved['requested_amount'] as int
+            : null;
         _walletAmount = walletAmount is int ? walletAmount : null;
         _fundingFee = fee is int ? fee : null;
         _payableAmount = payable is int ? payable : null;
@@ -133,6 +143,7 @@ class _WalletFundingScreenState extends State<WalletFundingScreen>
         'reference': reference,
         'checkout_url': checkout?.toString(),
         'wallet_amount': _walletAmount,
+        'requested_amount': _requestedAmount,
         'funding_fee': _fundingFee,
         'payable_amount': _payableAmount,
         'gateway': _gateway,
@@ -159,6 +170,10 @@ class _WalletFundingScreenState extends State<WalletFundingScreen>
       _checkoutLaunched = false;
       _checkPayment();
     }
+    if (state == AppLifecycleState.resumed && _returningFromBankSetup) {
+      _returningFromBankSetup = false;
+      _loadWallet();
+    }
   }
 
   Future<void> _loadWallet() => _walletRequest ??= _fetchWallet().whenComplete(
@@ -181,6 +196,29 @@ class _WalletFundingScreenState extends State<WalletFundingScreen>
           [];
       setState(() {
         _gateways = gateways;
+        final limits = result['funding_limits'];
+        _minimum = limits is Map && limits['minimum'] is int
+            ? limits['minimum'] as int
+            : null;
+        _maximum = limits is Map && limits['maximum'] is int
+            ? limits['maximum'] as int
+            : null;
+        final availability = result['bank_transfer_available'];
+        _bankTransferAvailable = availability is bool ? availability : null;
+        _testMode = result['domain'] == 'test';
+        _bankAccounts =
+            (result['bank_accounts'] as List?)
+                ?.whereType<Map<String, dynamic>>()
+                .where(
+                  (bank) =>
+                      ['bank_name', 'account_name', 'account_number'].every(
+                        (key) =>
+                            bank[key] is String &&
+                            (bank[key] as String).trim().isNotEmpty,
+                      ),
+                )
+                .toList() ??
+            [];
         if (result['balance'] is int) _balance = result['balance'] as int;
         if (!gateways.contains(_gateway) && _reference == null) {
           _gateway = gateways.firstOrNull;
@@ -202,20 +240,18 @@ class _WalletFundingScreenState extends State<WalletFundingScreen>
       return;
     }
     final rawAmount = _amount.text.trim();
-    if (!RegExp(r'^\d{3,6}(\.\d{1,2})?$').hasMatch(rawAmount)) {
-      setState(() => _error = 'Enter an amount between ₦100 and ₦500,000.');
+    final kobo = _parseAmount(rawAmount);
+    if (kobo == null || !_withinLimits(kobo)) {
+      setState(
+        () => _error = 'Enter a valid funding amount. ${_limitsLabel ?? ''}'
+            .trim(),
+      );
       return;
     }
-    final parts = rawAmount.split('.');
-    final kobo =
-        int.parse(parts.first) * 100 +
-        (parts.length == 2 ? int.parse(parts.last.padRight(2, '0')) : 0);
-    if (kobo < 10000 || kobo > 50000000) {
-      setState(() => _error = 'Enter an amount between ₦100 and ₦500,000.');
-      return;
-    }
+    FocusScope.of(context).unfocus();
     setState(() {
       _initializing = true;
+      _requestedAmount = kobo;
       _error = null;
       _notice = null;
       _restored = false;
@@ -308,6 +344,79 @@ class _WalletFundingScreenState extends State<WalletFundingScreen>
     }
   }
 
+  Future<void> _cancelCheckout(String reference) async {
+    final confirm = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Cancel checkout?'),
+        content: const Text(
+          'Cancel only if you haven’t paid. If you already paid, check the payment status.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Keep checkout'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(context, true),
+            child: const Text('Cancel checkout'),
+          ),
+        ],
+      ),
+    );
+    if (!mounted ||
+        confirm != true ||
+        _reference != reference ||
+        _checking ||
+        _initializing ||
+        _openingCheckout) {
+      return;
+    }
+    setState(() {
+      _checking = true;
+      _error = null;
+    });
+    try {
+      final result = await widget.api.send(
+        'POST',
+        'wallet/deposits/${Uri.encodeComponent(reference)}/abandon',
+        token: widget.token,
+        body: const {'confirm_no_payment': '1'},
+      );
+      if (!mounted) return;
+      if (!['abandoned', 'failed'].contains(result['status'])) {
+        setState(() => _error = 'Check the payment status before continuing.');
+        return;
+      }
+      await _clearPendingCheckout();
+      if (!mounted) return;
+      setState(() {
+        _reference = null;
+        _checkoutUrl = null;
+        _requestedAmount = null;
+        _walletAmount = null;
+        _fundingFee = null;
+        _payableAmount = null;
+        _notice = null;
+        _restored = false;
+        _amount.clear();
+      });
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('Checkout closed')));
+      await _loadWallet();
+    } on ApiFailure catch (failure) {
+      if (mounted) setState(() => _error = failure.message);
+    } on Exception {
+      if (mounted) {
+        setState(
+          () => _error = 'Could not clear this checkout on your device.',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _checking = false);
+    }
+  }
+
   Future<void> _checkPayment() async {
     final reference = _reference;
     if (reference == null || _checking || _initializing || _openingCheckout) {
@@ -393,7 +502,7 @@ class _WalletFundingScreenState extends State<WalletFundingScreen>
               ..._review(reference)
             else
               ..._method(),
-            if (_error != null) ...[
+            if (_error != null && _reference == null) ...[
               const SizedBox(height: 12),
               MessageState(
                 _error!,
@@ -410,8 +519,177 @@ class _WalletFundingScreenState extends State<WalletFundingScreen>
     ),
   );
 
+  int? _parseAmount(String value) {
+    if (!RegExp(r'^\d{1,9}(\.\d{1,2})?$').hasMatch(value)) return null;
+    final parts = value.split('.');
+    final kobo =
+        int.parse(parts[0]) * 100 +
+        (parts.length == 2 ? int.parse(parts[1].padRight(2, '0')) : 0);
+    return kobo > 0 ? kobo : null;
+  }
+
+  bool _withinLimits(int kobo) =>
+      kobo >= (_minimum ?? 0) && (_maximum == null || kobo <= _maximum!);
+
+  String? get _limitsLabel => _minimum != null && _maximum != null
+      ? 'Minimum ${formatNaira(_minimum!)} · Maximum ${formatNaira(_maximum!)}'
+      : null;
+
+  Future<void> _shareBank(Map<String, dynamic> account) async {
+    final details =
+        '${account['bank_name']}\n${account['account_name']}\n${account['account_number']}';
+    try {
+      await const MethodChannel('ng.tongopay/external')
+          .invokeMethod<void>('shareReceipt', details);
+    } on Exception {
+      await _copyBank(details, 'Account details copied');
+    }
+  }
+
+  Future<void> _copyBank(String value, String message) async {
+    await Clipboard.setData(ClipboardData(text: value));
+    if (mounted) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(message)));
+    }
+  }
+
+  Widget _bankTransfer() => Card(
+    margin: EdgeInsets.zero,
+    child: Padding(
+      padding: AppTheme.pagePadding,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(Icons.account_balance_outlined, color: tongoGreen),
+            title: Text('Bank transfer'),
+            subtitle: Text('Monnify dedicated account'),
+          ),
+          if (_testMode)
+            const Text('Test mode. Use the Monnify simulator for transfers.'),
+          if (_bankAccounts.isEmpty) ...[
+            const Text(
+              'Create or manage your dedicated account on TongoPay web.',
+            ),
+            OutlinedButton.icon(
+              onPressed: () {
+                _returningFromBankSetup = true;
+                openExternalLink(context, widget.api.walletWebUri);
+              },
+              icon: const Icon(Icons.open_in_new),
+              label: Text(
+                _bankTransferAvailable == null
+                    ? 'View accounts on web'
+                    : 'Set up bank account',
+              ),
+            ),
+            TextButton(
+              onPressed: _loadWallet,
+              child: const Text('Refresh bank accounts'),
+            ),
+          ],
+          if (_bankAccounts.isNotEmpty) _bankDetails(_bankAccounts.first),
+          if (_bankAccounts.length > 1)
+            ExpansionTile(
+              key: const PageStorageKey('additional-funding-banks'),
+              tilePadding: EdgeInsets.zero,
+              title: const Text('More bank accounts'),
+              children: [
+                for (final bank in _bankAccounts.skip(1)) _bankDetails(bank),
+              ],
+            ),
+        ],
+      ),
+    ),
+  );
+
+  Widget _bankDetails(Map<String, dynamic> bank) => Container(
+    margin: const EdgeInsets.symmetric(vertical: 6),
+    padding: const EdgeInsets.fromLTRB(14, 14, 14, 6),
+    decoration: BoxDecoration(
+      color: const Color(0xFFF0F8F5),
+      borderRadius: BorderRadius.circular(14),
+      border: Border.all(color: const Color(0xFFDDEBE5)),
+    ),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          bank['bank_name'] as String,
+          style: Theme.of(context).textTheme.titleMedium,
+        ),
+        Text(bank['account_name'] as String),
+        const SizedBox(height: 6),
+        Text(
+          bank['account_number'] as String,
+          style: Theme.of(context).textTheme.titleLarge?.copyWith(
+            fontWeight: FontWeight.w800,
+            color: const Color(0xFF092F38),
+          ),
+        ),
+        Wrap(
+          spacing: 8,
+          children: [
+            FilledButton.tonalIcon(
+              onPressed: () => _copyBank(
+                bank['account_number'] as String,
+                'Account number copied',
+              ),
+              icon: const Icon(Icons.copy_outlined),
+              label: const Text('Copy number'),
+            ),
+            TextButton.icon(
+              onPressed: () => _shareBank(bank),
+              icon: const Icon(Icons.share_outlined),
+              label: const Text('Share details'),
+            ),
+          ],
+        ),
+      ],
+    ),
+  );
+
   List<Widget> _method() => [
-    BalanceCard(amount: _balance ?? widget.balance),
+    Card(
+      color: const Color(0xFF092F38),
+      margin: EdgeInsets.zero,
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    'Available balance',
+                    style: TextStyle(color: Color(0xFF6EE7B7)),
+                  ),
+                ),
+                Icon(
+                  Icons.account_balance_wallet_outlined,
+                  color: Color(0xFF6EE7B7),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Text(
+              _balance == null && widget.balance == null
+                  ? 'Unavailable'
+                  : formatNaira((_balance ?? widget.balance)!),
+              style: Theme.of(context).textTheme.headlineMedium
+                  ?.copyWith(color: Colors.white, fontWeight: FontWeight.w800),
+            ),
+          ],
+        ),
+      ),
+    ),
+    if (_bankTransferAvailable != false || _bankAccounts.isNotEmpty) ...[
+      const SizedBox(height: 20),
+      _bankTransfer(),
+    ],
     const SizedBox(height: 24),
     const SectionHeading('Online checkout'),
     const SizedBox(height: 8),
@@ -420,27 +698,89 @@ class _WalletFundingScreenState extends State<WalletFundingScreen>
         'Online funding is unavailable for this account.',
         icon: Icons.credit_card_off_outlined,
       ),
-    for (final gateway in _gateways) ...[
-      FundingMethodCard(
-        name: _providerName(gateway),
-        selected: _gateway == gateway,
-        onTap: _initializing ? null : () => setState(() => _gateway = gateway),
-      ),
-      const SizedBox(height: 8),
-    ],
     if (_gateways.isNotEmpty) ...[
-      const SizedBox(height: 8),
-      TextField(
-        controller: _amount,
-        enabled: !_initializing,
-        keyboardType: const TextInputType.numberWithOptions(decimal: true),
-        decoration: const InputDecoration(
-          labelText: 'Amount to pay',
-          prefixText: '₦ ',
-          helperText: '₦100 to ₦500,000',
+      Card(
+        margin: EdgeInsets.zero,
+        child: Padding(
+          padding: AppTheme.pagePadding,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              TextField(
+                controller: _amount,
+                enabled: !_initializing,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
+                decoration: InputDecoration(
+                  labelText: 'Funding amount',
+                  prefixText: '₦ ',
+                  helperText: _limitsLabel,
+                  helperMaxLines: 2,
+                ),
+                onChanged: (_) => setState(() => _error = null),
+              ),
+              const SizedBox(height: 10),
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final columns = constraints.maxWidth < 260 ? 2 : 3;
+                  return Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final amount in const [
+                        500,
+                        1000,
+                        2000,
+                        5000,
+                        10000,
+                        20000,
+                      ])
+                        SizedBox(
+                          width:
+                              (constraints.maxWidth - (columns - 1) * 8) /
+                              columns,
+                          child: ChoiceChip(
+                            label: Text(
+                              formatNaira(amount * 100).split('.').first,
+                            ),
+                            selected:
+                                _parseAmount(_amount.text.trim()) ==
+                                amount * 100,
+                            onSelected:
+                                _initializing || !_withinLimits(amount * 100)
+                                ? null
+                                : (_) {
+                                    FocusScope.of(context).unfocus();
+                                    setState(() {
+                                      _amount.text = '$amount';
+                                      _error = null;
+                                    });
+                                  },
+                          ),
+                        ),
+                    ],
+                  );
+                },
+              ),
+            ],
+          ),
         ),
       ),
-      const SizedBox(height: 16),
+      const SizedBox(height: 18),
+      const SectionHeading('Payment gateway'),
+      const SizedBox(height: 8),
+      for (final gateway in _gateways) ...[
+        FundingMethodCard(
+          name: _providerName(gateway),
+          selected: _gateway == gateway,
+          onTap: _initializing
+              ? null
+              : () => setState(() => _gateway = gateway),
+        ),
+        const SizedBox(height: 6),
+      ],
+      const SizedBox(height: 10),
       FilledButton.icon(
         onPressed: _initializing ? null : _initializeCheckout,
         icon: const Icon(Icons.lock_outline),
@@ -456,24 +796,70 @@ class _WalletFundingScreenState extends State<WalletFundingScreen>
   List<Widget> _review(String reference) {
     final recovering = _restored || _checkoutLaunched || _notice != null;
     return [
-      SectionHeading(recovering ? 'Payment in progress' : 'Review funding'),
-      const SizedBox(height: 8),
+      Container(
+        padding: AppTheme.pagePadding,
+        decoration: BoxDecoration(
+          color: const Color(0xFF092F38),
+          borderRadius: BorderRadius.circular(20),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Icon(
+              Icons.account_balance_wallet_outlined,
+              color: Color(0xFF6EE7B7),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              recovering ? 'Payment in progress' : 'Review funding',
+              style: Theme.of(context).textTheme.titleMedium
+                  ?.copyWith(color: Colors.white),
+            ),
+            if (_payableAmount case final int amount) ...[
+              const SizedBox(height: 4),
+              Text(
+                formatNaira(amount),
+                style: Theme.of(context).textTheme.headlineMedium?.copyWith(
+                  color: Colors.white,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              const Text(
+                'Total payable',
+                style: TextStyle(color: Color(0xFFBFE9DF)),
+              ),
+            ],
+          ],
+        ),
+      ),
+      const SizedBox(height: 12),
       Card(
         child: Padding(
           padding: AppTheme.pagePadding,
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              if (recovering) const StatusLabel('pending'),
-              SummaryLine('Payment method', 'Online checkout'),
+              Wrap(
+                spacing: 12,
+                runSpacing: 8,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Text(
+                    'Payment details',
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
+                  if (recovering) const StatusLabel('pending'),
+                ],
+              ),
+              const SizedBox(height: 8),
               SummaryLine('Provider', _provider),
-              if (_payableAmount case final int amount)
-                SummaryLine('Amount to pay', formatNaira(amount)),
               if (_fundingFee case final int fee)
                 SummaryLine('Funding fee', formatNaira(fee)),
+              if (_requestedAmount case final int requested)
+                SummaryLine('Funding amount', formatNaira(requested)),
               if (_walletAmount case final int credit)
                 SummaryLine('Wallet credit', formatNaira(credit)),
-              const SizedBox(height: 8),
+              const Divider(height: 24),
               Text(
                 'Reference ${reference.length > 10 ? '…${reference.substring(reference.length - 10)}' : reference}',
               ),
@@ -487,7 +873,9 @@ class _WalletFundingScreenState extends State<WalletFundingScreen>
         ),
       ),
       const SizedBox(height: 12),
-      if (recovering)
+      if (_error case final String error)
+        MessageState(error, icon: Icons.error_outline)
+      else if (recovering)
         MessageState(
           _notice ?? 'Check this payment before starting another checkout.',
           icon: Icons.info_outline,
@@ -503,6 +891,7 @@ class _WalletFundingScreenState extends State<WalletFundingScreen>
             recovering ? 'Resume checkout' : 'Continue to secure checkout',
           ),
         ),
+      if (_checkoutUrl != null) const SizedBox(height: 8),
       OutlinedButton.icon(
         onPressed: _initializing || _checking || _openingCheckout
             ? null
@@ -514,6 +903,15 @@ class _WalletFundingScreenState extends State<WalletFundingScreen>
         const LinearProgressIndicator(
           semanticsLabel: 'Verifying payment with the provider',
         ),
+      TextButton(
+        onPressed: _initializing || _checking || _openingCheckout
+            ? null
+            : () => _cancelCheckout(reference),
+        style: TextButton.styleFrom(
+          foregroundColor: Theme.of(context).colorScheme.error,
+        ),
+        child: const Text('Cancel checkout'),
+      ),
       TextButton(
         onPressed: () => openSupport(context, reference: reference),
         child: const Text('Contact support'),
@@ -544,7 +942,14 @@ class FundingMethodCard extends StatelessWidget {
     child: Semantics(
       selected: selected,
       child: ListTile(
-        leading: const Icon(Icons.credit_card_outlined, color: tongoGreen),
+        leading: Image.asset(
+          'assets/${name.toLowerCase()}.png',
+          width: 26,
+          height: 26,
+          excludeFromSemantics: true,
+          errorBuilder: (_, _, _) =>
+              const Icon(Icons.credit_card_outlined, color: tongoGreen),
+        ),
         title: Text(name),
         trailing: Icon(
           selected ? Icons.radio_button_checked : Icons.radio_button_off,

@@ -25,6 +25,8 @@ dev_dependencies:
 flutter:
   uses-material-design: true
   assets:
+    - assets/paystack.png
+    - assets/monnify.png
     - assets/tongopay-logo-transparent.png
     - assets/Inter-OFL.txt
   fonts:

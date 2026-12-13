@@ -5,9 +5,8 @@ import 'package:material_ui/material_ui.dart';
 import 'api.dart';
 import 'app_components.dart';
 import 'app_theme.dart';
-import 'purchase_ui.dart';
 import 'transaction_result_screen.dart';
-import 'pin_keypad_field.dart';
+import 'wallet_payment_page.dart';
 import 'pending_bill_purchase.dart';
 
 class BuyCableScreen extends StatefulWidget {
@@ -34,7 +33,6 @@ class BuyCableScreen extends StatefulWidget {
 
 class _BuyCableScreenState extends State<BuyCableScreen> {
   final _smartcard = TextEditingController();
-  final _pin = TextEditingController();
   List<Map<String, dynamic>> _providers = [];
   Map<String, dynamic>? _provider;
   List<Map<String, dynamic>> _plans = [];
@@ -46,6 +44,7 @@ class _BuyCableScreenState extends State<BuyCableScreen> {
   String? _notice;
   final _scroll = ScrollController();
   bool _loading = true;
+  bool _catalogueFailed = false;
   bool _verifying = false;
   bool _buying = false;
   bool _available = true;
@@ -77,12 +76,18 @@ class _BuyCableScreenState extends State<BuyCableScreen> {
   void dispose() {
     _scroll.dispose();
     _smartcard.dispose();
-    _pin.dispose();
     super.dispose();
   }
 
   Future<void> _loadCatalog({bool forceRefresh = false}) async {
+    if (forceRefresh &&
+        (_loading || _verifying || _buying || _purchaseReference != null)) {
+      return;
+    }
     setState(() {
+      _catalogueFailed = false;
+      _notice = null;
+      _clearVerification();
       _loading = true;
       _error = null;
     });
@@ -113,19 +118,22 @@ class _BuyCableScreenState extends State<BuyCableScreen> {
         _available = result['available'] == true;
         _purchaseAvailable = result['purchase_available'] == true;
         _loading = false;
+        _notice = null;
         if (!_available) {
           _notice = 'Cable TV payments are temporarily unavailable.';
+        } else if (providers.isEmpty) {
+          _notice = 'No Cable TV packages are available right now.';
         } else if (!_purchaseAvailable) {
           _notice = 'Smartcard verification is available, but payments are temporarily unavailable.';
-        } else if (providers.isEmpty) {
-          _notice =
-              'No Cable TV providers or packages are currently available.';
         }
       });
     } on ApiFailure catch (failure) {
       if (mounted) {
         setState(() {
           _error = failure.message;
+          _catalogueFailed = true;
+          _available = false;
+          _purchaseAvailable = false;
           _loading = false;
         });
       }
@@ -205,7 +213,6 @@ class _BuyCableScreenState extends State<BuyCableScreen> {
     final status = existing['status'] as String? ?? 'pending';
     if (status != 'pending') {
       _clearVerification();
-      _pin.clear();
       _purchaseReference = null;
       await PendingBillPurchase.clear(widget.userId, 'cable');
     }
@@ -220,7 +227,6 @@ class _BuyCableScreenState extends State<BuyCableScreen> {
   }
 
   void _showResult(Map<String, dynamic> item) {
-    _pin.clear();
     final owner = widget.userId;
     showTransactionResult(
       context,
@@ -246,10 +252,6 @@ class _BuyCableScreenState extends State<BuyCableScreen> {
       return;
     }
     if (_validationId == null || _plan == null) return;
-    if (!RegExp(r'^[0-9]{4}$').hasMatch(_pin.text)) {
-      setState(() => _error = 'Enter your 4-digit transaction PIN.');
-      return;
-    }
     final price = _plan!['price'];
     if (price is! int || price < 1) {
       setState(
@@ -259,17 +261,22 @@ class _BuyCableScreenState extends State<BuyCableScreen> {
       return;
     }
     final customer = _verifiedCustomer!;
-    final confirmed = await confirmPurchase(
-      context,
-      title: 'Review Cable TV payment',
-      service: '${customer['provider']} · ${_plan!['name']}',
-      customer: customer['customer_name']?.toString(),
-      recipient:
-          customer['smartcard_number']?.toString() ?? _smartcard.text.trim(),
-      total: price,
-      action: 'Pay bill',
+    final paymentPin = await Navigator.of(context).push<String>(
+      MaterialPageRoute(
+        builder: (_) => WalletPaymentPage(
+          title: 'Pay for cable TV',
+          serviceLabel: 'Package',
+          bundle: '${customer['provider']} ? ${_plan!['name']}',
+          customer: customer['customer_name']?.toString(),
+          recipient:
+              customer['smartcard_number']?.toString() ??
+              _smartcard.text.trim(),
+          total: price,
+          owner: widget.userId,
+        ),
+      ),
     );
-    if (confirmed != true || !mounted || _buying) return;
+    if (paymentPin == null || !mounted || _buying) return;
 
     final retrying = _purchaseReference != null;
 
@@ -298,7 +305,7 @@ class _BuyCableScreenState extends State<BuyCableScreen> {
           'validation_id': _validationId!,
           'plan_id': '${_plan!['id']}',
           'quoted_price': '$price',
-          'pin': _pin.text,
+          'pin': paymentPin,
         },
       );
       if (!mounted) return;
@@ -308,7 +315,6 @@ class _BuyCableScreenState extends State<BuyCableScreen> {
         'kind': 'purchase',
         'service': 'cable',
       };
-      _pin.clear();
       final status = result['status'] as String? ?? 'pending';
       _clearVerification();
       if (status != 'pending') {
@@ -339,7 +345,7 @@ class _BuyCableScreenState extends State<BuyCableScreen> {
     body: _loading
         ? const Padding(
             padding: AppTheme.pagePadding,
-            child: LoadingSkeleton(label: 'Loading service'),
+            child: LoadingSkeleton(label: 'Loading Cable TV packages'),
           )
         : RefreshIndicator(
             onRefresh: () => _loadCatalog(forceRefresh: true),
@@ -368,6 +374,18 @@ class _BuyCableScreenState extends State<BuyCableScreen> {
                   _CableMessage(
                     _notice!,
                     warning: !_available || !_purchaseAvailable,
+                  ),
+                if ((_catalogueFailed ||
+                        !_available ||
+                        !_purchaseAvailable ||
+                        _providers.isEmpty) &&
+                    _purchaseReference == null)
+                  OutlinedButton.icon(
+                    onPressed: _verifying || _buying
+                        ? null
+                        : () => _loadCatalog(forceRefresh: true),
+                    icon: const Icon(Icons.refresh),
+                    label: const Text('Refresh availability'),
                   ),
                 if (_purchaseReference != null)
                   OutlinedButton.icon(
@@ -492,15 +510,6 @@ class _BuyCableScreenState extends State<BuyCableScreen> {
                     ),
                   ),
                   const SizedBox(height: 12),
-                  PinKeypadField(
-                    controller: _pin,
-                    enabled: !_buying && widget.hasTransactionPin,
-                    obscureText: true,
-                    decoration: const InputDecoration(
-                      labelText: 'Transaction PIN',
-                      counterText: '',
-                    ),
-                  ),
                   const SizedBox(height: 10),
                   FilledButton.icon(
                     onPressed:

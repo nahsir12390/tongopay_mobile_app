@@ -15,6 +15,55 @@ void main() {
   setUp(() => FlutterSecureStorage.setMockInitialValues({}));
 
   testWidgets(
+    'funding displays bank details and quick amounts at phone width',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(320, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        _app(
+          WalletFundingScreen(
+            api: _FundingApi()..includeSecondBank = true,
+            token: 'test-token',
+            userId: 42,
+            balance: null,
+            onViewActivity: () {},
+            onWalletUpdated: () async {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Fixture Bank'), findsOneWidget);
+      expect(find.text('0012345678'), findsOneWidget);
+      final more = find.text('More bank accounts');
+      await tester.tap(more);
+      await tester.pumpAndSettle();
+      expect(find.text('0098765432'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.tap(more);
+      await tester.pumpAndSettle();
+      expect(find.text('0098765432'), findsNothing);
+      await tester.scrollUntilVisible(
+        find.text('₦2,000'),
+        160,
+        scrollable: find
+            .descendant(
+              of: find.byType(ListView),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      await tester.drag(find.byType(ListView).first, const Offset(0, -120));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('₦2,000'));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<TextField>(find.byType(TextField)).controller?.text,
+        '2000',
+      );
+    },
+  );
+
+  testWidgets(
     'funding shows the server quote and only credits after verification',
     (tester) async {
       await tester.binding.setSurfaceSize(const Size(390, 900));
@@ -39,11 +88,23 @@ void main() {
       expect(find.text('Paystack'), findsOneWidget);
       expect(find.text('Monnify'), findsNothing);
       await tester.enterText(find.byType(TextField), '1000.25');
+      await tester.scrollUntilVisible(
+        find.text('Review funding'),
+        180,
+        scrollable: find
+            .descendant(
+              of: find.byType(ListView),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
       await tester.tap(find.text('Review funding'));
       await tester.tap(find.text('Review funding'));
       await tester.pumpAndSettle();
       expect(api.initializations, 1);
-      expect(find.text('₦1,000.25'), findsOneWidget);
+      expect(find.text('₦1,000.25'), findsNWidgets(2));
+      expect(find.text('Total payable'), findsOneWidget);
+      expect(find.text('Funding amount'), findsOneWidget);
       expect(find.text('₦15.00'), findsOneWidget);
       expect(find.text('₦985.25'), findsOneWidget);
       expect(find.text('Continue to secure checkout'), findsOneWidget);
@@ -222,6 +283,7 @@ Widget _app(Widget home, {double scale = 1}) => MaterialApp(
 );
 
 class _FundingApi extends TongoPayApi {
+  bool includeSecondBank = false;
   int initializations = 0;
   int verifications = 0;
 
@@ -238,6 +300,20 @@ class _FundingApi extends TongoPayApi {
       case 'GET wallet':
         return {
           'gateways': ['paystack'],
+          'funding_limits': {'minimum': 10000, 'maximum': 50000000},
+          'bank_transfer_available': true,
+          'bank_accounts': [
+            {
+              'bank_name': 'Fixture Bank',
+              'account_name': 'Fixture Customer',
+              'account_number': '0012345678',
+            },
+            if (includeSecondBank) {
+              'bank_name': 'Second Fixture Bank',
+              'account_name': 'Fixture Customer',
+              'account_number': '0098765432',
+            },
+          ],
           'balance': verifications == 2 ? 110870 : 12345,
         };
       case 'POST wallet/fund':

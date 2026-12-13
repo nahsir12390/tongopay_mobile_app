@@ -107,6 +107,13 @@ void main() {
     tester,
   ) async {
     await tester.pumpWidget(const TongoPayApp());
+    await tester.pumpAndSettle();
+    expect(find.text('Create an account'), findsOneWidget);
+    final signIn = find.widgetWithText(OutlinedButton, 'Sign in');
+    await tester.ensureVisible(signIn);
+    await tester.pumpAndSettle();
+    await tester.tap(signIn);
+    await tester.pumpAndSettle();
     expect(find.text('Sign in to TongoPay'), findsOneWidget);
 
     final preview = find.text('Preview dashboard');

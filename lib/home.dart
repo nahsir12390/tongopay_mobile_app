@@ -238,7 +238,6 @@ class _CustomerHomeState extends State<CustomerHome>
           token: token,
           page: page,
           user: _dashboard?['user'] as Map<String, dynamic>? ?? const {},
-          hasTransactionPin: _dashboard?['has_transaction_pin'] == true,
           onSaved: _refresh,
         ),
       ),

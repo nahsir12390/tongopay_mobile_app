@@ -14,6 +14,8 @@ class TongoPayApi {
   final HttpClient _http = HttpClient()
     ..connectionTimeout = const Duration(seconds: 10);
 
+  Uri get walletWebUri => _origin.resolve('/wallet');
+
   Uri get _origin {
     final source = _configuredOrigin.isNotEmpty
         ? _configuredOrigin

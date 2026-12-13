@@ -34,7 +34,13 @@ class AccountPage extends StatelessWidget {
       children: [
         const SectionHeading('Your account', page: true),
         const SizedBox(height: 12),
-        Card(
+        Container(
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(22),
+            gradient: const LinearGradient(
+              colors: [Color(0xFF092F38), Color(0xFF087F68)],
+            ),
+          ),
           child: Padding(
             padding: AppTheme.pagePadding,
             child: Row(
@@ -50,16 +56,23 @@ class AccountPage extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(name, style: Theme.of(context).textTheme.titleLarge),
+                      Text(
+                        name,
+                        style: Theme.of(context).textTheme.titleLarge?.copyWith(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
                       if (username?.isNotEmpty == true)
                         Text(
                           '@$username',
-                          style: const TextStyle(color: AppTheme.secondary),
+                          style: const TextStyle(color: Color(0xFFD0F5E7)),
                         ),
                       if (tier?.isNotEmpty == true)
                         Text(
                           '${tier![0].toUpperCase()}${tier.substring(1)}',
-                          style: Theme.of(context).textTheme.labelMedium,
+                          style: Theme.of(context).textTheme.labelMedium
+                              ?.copyWith(color: const Color(0xFFB9F8DF)),
                         ),
                     ],
                   ),
@@ -165,7 +178,12 @@ class _AccountLink extends StatelessWidget {
   @override
   Widget build(BuildContext context) => ListTile(
     minTileHeight: 48,
-    leading: Icon(icon, color: tongoGreen),
+    leading: CircleAvatar(
+      radius: 17,
+      backgroundColor: AppTheme.tint,
+      foregroundColor: tongoGreen,
+      child: Icon(icon, size: 18),
+    ),
     title: Text(title),
     subtitle: subtitle == null ? null : Text(subtitle!),
     trailing: const Icon(Icons.chevron_right),

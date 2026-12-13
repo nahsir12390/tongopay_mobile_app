@@ -10,9 +10,10 @@ import 'home.dart';
 import 'sign_up.dart';
 
 class SignInScreen extends StatefulWidget {
-  const SignInScreen({super.key, this.api});
+  const SignInScreen({super.key, this.api, this.openRegistration = false});
 
   final TongoPayApi? api;
+  final bool openRegistration;
 
   @override
   State<SignInScreen> createState() => _SignInScreenState();
@@ -38,6 +39,11 @@ class _SignInScreenState extends State<SignInScreen> {
   void initState() {
     super.initState();
     _restoreDeviceSession();
+    if (widget.openRegistration) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _openSignUp();
+      });
+    }
   }
 
   Future<void> _restoreDeviceSession() async {

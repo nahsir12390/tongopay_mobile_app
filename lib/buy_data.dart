@@ -9,7 +9,7 @@ import 'app_theme.dart';
 import 'purchase_ui.dart';
 import 'transaction_result_screen.dart';
 import 'pending_bill_purchase.dart';
-import 'pin_keypad_field.dart';
+import 'wallet_payment_page.dart';
 import 'network_detection.dart';
 import 'network_logo_selector.dart';
 
@@ -42,7 +42,6 @@ class BuyDataScreen extends StatefulWidget {
 class _BuyDataScreenState extends State<BuyDataScreen> {
   final _form = GlobalKey<FormState>();
   final _phone = TextEditingController();
-  final _pin = TextEditingController();
   List<String> _networks = [];
   List<Map<String, dynamic>> _plans = [];
   String? _network;
@@ -70,7 +69,6 @@ class _BuyDataScreenState extends State<BuyDataScreen> {
   void dispose() {
     _scroll.dispose();
     _phone.dispose();
-    _pin.dispose();
     super.dispose();
   }
 
@@ -308,7 +306,6 @@ class _BuyDataScreenState extends State<BuyDataScreen> {
 
   void _showResult(Map<String, dynamic> item) {
     final owner = _owner;
-    _pin.clear();
 
     showTransactionResult(
       context,
@@ -339,15 +336,17 @@ class _BuyDataScreenState extends State<BuyDataScreen> {
       );
       return;
     }
-    final confirmed = await confirmPurchase(
-      context,
-      title: 'Review data purchase',
-      service: plan['name']?.toString() ?? 'Data bundle',
-      recipient: _phone.text.trim(),
-      total: price,
-      action: 'Buy data',
+    final paymentPin = await Navigator.of(context).push<String>(
+      MaterialPageRoute(
+        builder: (_) => WalletPaymentPage(
+          recipient: _phone.text.trim(),
+          bundle: plan['name']?.toString() ?? 'Data bundle',
+          total: price,
+          owner: _owner,
+        ),
+      ),
     );
-    if (confirmed != true || !mounted || _buying) return;
+    if (paymentPin == null || !mounted || _buying) return;
     setState(() {
       _buying = true;
       _error = null;
@@ -379,7 +378,7 @@ class _BuyDataScreenState extends State<BuyDataScreen> {
           'plan_id': _planId!,
           'quoted_price': '$price',
           'phone': _phone.text.trim(),
-          'pin': _pin.text,
+          'pin': paymentPin,
         },
       );
       if (!mounted) return;
@@ -395,7 +394,6 @@ class _BuyDataScreenState extends State<BuyDataScreen> {
       }
       if (!mounted) return;
       _reference = null;
-      _pin.clear();
       _showResult(resultItem);
     } on ApiFailure catch (failure) {
       if (mounted && failure.status == null && _reference != null) {
@@ -507,7 +505,7 @@ class _BuyDataScreenState extends State<BuyDataScreen> {
                       const SizedBox(height: 12),
                       TextFormField(
                         controller: _phone,
-                        enabled: !_buying && _selfRecipient == false,
+                        enabled: !_buying,
                         keyboardType: TextInputType.phone,
                         maxLength: 11,
                         decoration: InputDecoration(
@@ -522,14 +520,16 @@ class _BuyDataScreenState extends State<BuyDataScreen> {
                                 )
                               : null,
                         ),
-                        validator: (value) => _selfRecipient == null
-                            ? 'Choose Self or Others first.'
-                            : RegExp(r'^0[789][01][0-9]{8}$')
-                                  .hasMatch(value?.trim() ?? '')
+                        validator: (value) =>
+                            RegExp(r'^0[789][01][0-9]{8}$')
+                                .hasMatch(value?.trim() ?? '')
                             ? null
                             : 'Enter a valid Nigerian phone number.',
                         onChanged: (value) {
-                          _reference = null;
+                          setState(() {
+                            _selfRecipient = null;
+                            _reference = null;
+                          });
                           _detectNetworkFromPhone(value);
                         },
                       ),
@@ -537,14 +537,13 @@ class _BuyDataScreenState extends State<BuyDataScreen> {
                       NetworkLogoSelector(
                         networks: _networks,
                         selectedNetwork: _network,
-                        enabled: !_buying && _selfRecipient != null,
+                        enabled: !_buying,
                         onSelected: (network) =>
                             _selectNetwork(network, loadPlans: false),
                       ),
                       const SizedBox(height: 18),
                       FilledButton.icon(
-                        onPressed:
-                            _buying || _loadingPlans || _selfRecipient == null
+                        onPressed: _buying || _loadingPlans
                             ? null
                             : _goToBundles,
                         icon: const Icon(Icons.arrow_forward),
@@ -574,51 +573,16 @@ class _BuyDataScreenState extends State<BuyDataScreen> {
                               _reference = null;
                             }),
                           ),
-                        if (_plans.isNotEmpty) ...[
-                          const SizedBox(height: 16),
-                          Text(
-                            '3. Confirm purchase',
-                            style: Theme.of(context).textTheme.titleMedium,
+                        const SizedBox(height: 16),
+                        FilledButton.icon(
+                          onPressed: _buying || _planId == null
+                              ? null
+                              : _purchase,
+                          icon: const Icon(Icons.arrow_forward),
+                          label: Text(
+                            _buying ? 'Processing...' : 'Continue to payment',
                           ),
-                          const SizedBox(height: 10),
-                          PinKeypadField(
-                            controller: _pin,
-                            enabled: !_buying && _hasTransactionPin,
-                            obscureText: true,
-                            decoration: const InputDecoration(
-                              labelText: 'Enter transaction PIN to buy',
-                              counterText: '',
-                            ),
-                            validator: (value) =>
-                                RegExp(r'^[0-9]{4}$').hasMatch(value ?? '')
-                                ? null
-                                : 'Enter your 4-digit transaction PIN.',
-                          ),
-                          if (!_hasTransactionPin)
-                            FilledButton.icon(
-                              onPressed: _setTransactionPin,
-                              icon: const Icon(Icons.lock_outline),
-                              label: const Text('Set transaction PIN'),
-                            ),
-                          const SizedBox(height: 10),
-                          FilledButton.icon(
-                            onPressed:
-                                _buying ||
-                                    !_hasTransactionPin ||
-                                    _planId == null
-                                ? null
-                                : _purchase,
-                            icon: _buying
-                                ? const SizedBox.square(
-                                    dimension: 18,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 2,
-                                    ),
-                                  )
-                                : const Icon(Icons.lock_outline),
-                            label: Text(_buying ? 'Processing...' : 'Buy data'),
-                          ),
-                        ],
+                        ),
                       ],
                     ],
                   ),

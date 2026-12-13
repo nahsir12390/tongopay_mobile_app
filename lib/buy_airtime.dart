@@ -9,7 +9,7 @@ import 'app_theme.dart';
 import 'purchase_ui.dart';
 import 'transaction_result_screen.dart';
 import 'pending_bill_purchase.dart';
-import 'pin_keypad_field.dart';
+import 'wallet_payment_page.dart';
 import 'network_detection.dart';
 import 'network_logo_selector.dart';
 
@@ -43,7 +43,6 @@ class _BuyAirtimeScreenState extends State<BuyAirtimeScreen> {
   final _form = GlobalKey<FormState>();
   final _phone = TextEditingController();
   final _amount = TextEditingController();
-  final _pin = TextEditingController();
   List<Map<String, dynamic>> _rates = [];
   Map<String, dynamic>? _rate;
   bool _loading = true;
@@ -145,7 +144,6 @@ class _BuyAirtimeScreenState extends State<BuyAirtimeScreen> {
     _scroll.dispose();
     _phone.dispose();
     _amount.dispose();
-    _pin.dispose();
     super.dispose();
   }
 
@@ -262,7 +260,6 @@ class _BuyAirtimeScreenState extends State<BuyAirtimeScreen> {
 
   void _showResult(Map<String, dynamic> item) {
     final owner = _owner;
-    _pin.clear();
 
     showTransactionResult(
       context,
@@ -289,96 +286,20 @@ class _BuyAirtimeScreenState extends State<BuyAirtimeScreen> {
     if (faceValue == null || quoted == null || _rate == null) return;
     final network = '${_rate!['network']}';
     final recipient = _phone.text.trim();
-    final balance = widget.balance;
-    final confirmed = await showModalBottomSheet<bool>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      showDragHandle: true,
-      builder: (sheetContext) => SafeArea(
-        top: false,
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      'Confirm purchase',
-                      style: Theme.of(sheetContext).textTheme.titleLarge,
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: 'Close',
-                    onPressed: () => Navigator.pop(sheetContext, false),
-                    icon: const Icon(Icons.close),
-                  ),
-                ],
-              ),
-              Center(child: Chip(label: Text(network))),
-              const SizedBox(height: 6),
-              const Text('Airtime purchase', textAlign: TextAlign.center),
-              Text(
-                formatNaira(quoted),
-                textAlign: TextAlign.center,
-                style: Theme.of(sheetContext).textTheme.headlineSmall,
-              ),
-              const Center(child: Chip(label: Text('Payment from wallet'))),
-              const SizedBox(height: 12),
-              Card(
-                margin: EdgeInsets.zero,
-                child: Padding(
-                  padding: const EdgeInsets.all(14),
-                  child: Column(
-                    children: [
-                      SummaryLine('Network provider', network),
-                      SummaryLine('Recipient', recipient),
-                      SummaryLine('Airtime amount', formatNaira(faceValue)),
-                      SummaryLine(
-                        quoted < faceValue ? 'Discount' : 'Service fee',
-                        formatNaira((quoted - faceValue).abs()),
-                      ),
-                      const Divider(),
-                      SummaryLine('Total debit', formatNaira(quoted)),
-                      if (balance != null && balance >= quoted)
-                        SummaryLine(
-                          'Balance after purchase',
-                          formatNaira(balance - quoted),
-                        ),
-                    ],
-                  ),
-                ),
-              ),
-              const SizedBox(height: 12),
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFFFF3DD),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: const Text(
-                  'Check the recipient number. Completed airtime purchases may not be reversible.',
-                  style: TextStyle(color: Color(0xFF7B4600)),
-                ),
-              ),
-              const SizedBox(height: 12),
-              FilledButton.icon(
-                onPressed: () => Navigator.pop(sheetContext, true),
-                icon: const Icon(Icons.lock_outline),
-                label: Text('Confirm & pay ${formatNaira(quoted)}'),
-              ),
-              TextButton(
-                onPressed: () => Navigator.pop(sheetContext, false),
-                child: const Text('Cancel transaction'),
-              ),
-            ],
-          ),
+    final paymentPin = await Navigator.of(context).push<String>(
+      MaterialPageRoute(
+        builder: (_) => WalletPaymentPage(
+          title: 'Pay for airtime',
+          serviceLabel: 'Network',
+          bundle: network,
+          recipient: recipient,
+          faceValue: faceValue,
+          total: quoted,
+          owner: _owner,
         ),
       ),
     );
-    if (confirmed != true || !mounted || _buying) return;
+    if (paymentPin == null || !mounted || _buying) return;
 
     setState(() {
       _buying = true;
@@ -412,7 +333,7 @@ class _BuyAirtimeScreenState extends State<BuyAirtimeScreen> {
           'amount': _amount.text.trim(),
           'quoted_price': '$quoted',
           'phone': _phone.text.trim(),
-          'pin': _pin.text,
+          'pin': paymentPin,
         },
       );
       if (!mounted) return;
@@ -431,7 +352,6 @@ class _BuyAirtimeScreenState extends State<BuyAirtimeScreen> {
       }
       if (!mounted) return;
       _reference = null;
-      _pin.clear();
       if (!mounted) return;
       _showResult(resultItem);
     } on ApiFailure catch (failure) {
@@ -614,7 +534,6 @@ class _BuyAirtimeScreenState extends State<BuyAirtimeScreen> {
                               onPressed: _buying
                                   ? null
                                   : () => setState(() {
-                                      _pin.clear();
                                       _step = 0;
                                     }),
                               child: const Text('Change'),
@@ -646,7 +565,6 @@ class _BuyAirtimeScreenState extends State<BuyAirtimeScreen> {
                           },
                           onChanged: (_) => setState(() {
                             _reference = null;
-                            _pin.clear();
                             _step = 1;
                           }),
                         ),
@@ -680,7 +598,6 @@ class _BuyAirtimeScreenState extends State<BuyAirtimeScreen> {
                                           : (_) => setState(() {
                                               _amount.text = '$amount';
                                               _reference = null;
-                                              _pin.clear();
                                               _step = 1;
                                             }),
                                     ),
@@ -744,20 +661,6 @@ class _BuyAirtimeScreenState extends State<BuyAirtimeScreen> {
                             child: const Text('Continue to confirmation'),
                           ),
                         if (_step == 2) ...[
-                          PinKeypadField(
-                            controller: _pin,
-                            enabled: !_buying && _hasTransactionPin,
-                            obscureText: true,
-                            decoration: const InputDecoration(
-                              labelText: 'Enter transaction PIN to buy',
-                              counterText: '',
-                            ),
-                            validator: (value) =>
-                                _hasTransactionPin &&
-                                    !RegExp(r'^[0-9]{4}$').hasMatch(value ?? '')
-                                ? 'Enter your 4-digit transaction PIN.'
-                                : null,
-                          ),
                           if (!_hasTransactionPin)
                             FilledButton.icon(
                               onPressed: _setTransactionPin,

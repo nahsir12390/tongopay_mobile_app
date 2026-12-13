@@ -218,6 +218,7 @@ class _ActivityPageState extends State<ActivityPage> {
     'adjustment': 'Adjustments',
   };
   final _pages = <String, ({List<Transaction> rows, String? cursor})>{};
+  final _search = TextEditingController();
   String _filter = 'all';
   bool _busy = false;
   bool _retryAppend = false;
@@ -230,6 +231,12 @@ class _ActivityPageState extends State<ActivityPage> {
   void initState() {
     super.initState();
     _load();
+  }
+
+  @override
+  void dispose() {
+    _search.dispose();
+    super.dispose();
   }
 
   Future<void> _load({bool append = false}) async {
@@ -285,6 +292,8 @@ class _ActivityPageState extends State<ActivityPage> {
   Widget build(BuildContext context) {
     final pages = _kinds.map((kind) => _pages[kind]).nonNulls.toList();
     final rows = pages.expand((page) => page.rows).toList();
+    final terms = _search.text.trim().toLowerCase().split(RegExp(r'\s+'));
+    final searching = _search.text.trim().isNotEmpty;
     final canLoadMore = pages.any((page) => page.cursor != null);
     if (_filter == 'all') {
       final dates =
@@ -295,7 +304,7 @@ class _ActivityPageState extends State<ActivityPage> {
               .toList()
             ..sort();
       // Keep the combined timeline in order across independently paginated feeds.
-      if (dates.isNotEmpty) {
+      if (!searching && dates.isNotEmpty) {
         rows.removeWhere(
           (row) => transactionDate(row)?.isBefore(dates.last) ?? false,
         );
@@ -307,14 +316,47 @@ class _ActivityPageState extends State<ActivityPage> {
         return bDate?.compareTo(aDate) ?? -1;
       });
     }
+    if (searching) {
+      rows.removeWhere((item) {
+        final searchable = [
+          transactionTitle(item),
+          _provider(item),
+          item['service'],
+          item['status'],
+          item['reference'],
+          item['phone'],
+          if (item['amount'] case final int amount) formatNaira(amount),
+        ].join(' ').toLowerCase();
+        return !terms.every(searchable.contains);
+      });
+    }
+
     return RefreshIndicator(
       onRefresh: _load,
       child: ListView(
         key: const PageStorageKey('activity-scroll'),
         physics: const AlwaysScrollableScrollPhysics(),
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
         padding: AppTheme.pagePadding,
         children: [
           const SectionHeading('Transactions', page: true),
+          const SizedBox(height: 12),
+          TextField(
+            controller: _search,
+            onChanged: (_) => setState(() {}),
+            textInputAction: TextInputAction.search,
+            decoration: InputDecoration(
+              labelText: 'Search transactions',
+              prefixIcon: const Icon(Icons.search),
+              suffixIcon: searching
+                  ? IconButton(
+                      tooltip: 'Clear search',
+                      icon: const Icon(Icons.clear),
+                      onPressed: () => setState(_search.clear),
+                    )
+                  : null,
+            ),
+          ),
           const SizedBox(height: 12),
           Wrap(
             spacing: 8,
@@ -361,10 +403,14 @@ class _ActivityPageState extends State<ActivityPage> {
             )
           else if (!_busy && rows.isEmpty)
             MessageState(
-              'No transactions in this view.',
+              searching
+                  ? (canLoadMore
+                        ? 'No matches in loaded transactions. Load more to keep searching.'
+                        : 'No matching transactions.')
+                  : 'No transactions in this view.',
               icon: Icons.receipt_long_outlined,
-              action: 'Browse services',
-              onAction: widget.onBrowse,
+              action: searching ? null : 'Browse services',
+              onAction: searching ? null : widget.onBrowse,
             ),
           if (!_busy && _error == null && canLoadMore)
             TextButton(
