@@ -8,6 +8,7 @@ import 'app_theme.dart';
 import 'transaction_result_screen.dart';
 import 'wallet_payment_page.dart';
 import 'pending_bill_purchase.dart';
+import 'purchase_submission.dart';
 
 class BuyCableScreen extends StatefulWidget {
   const BuyCableScreen({
@@ -39,7 +40,6 @@ class _BuyCableScreenState extends State<BuyCableScreen> {
   Map<String, dynamic>? _plan;
   Map<String, dynamic>? _verifiedCustomer;
   String? _validationId;
-  String? _purchaseReference;
   String? _error;
   String? _notice;
   final _scroll = ScrollController();
@@ -53,23 +53,7 @@ class _BuyCableScreenState extends State<BuyCableScreen> {
   @override
   void initState() {
     super.initState();
-    _restorePendingPurchase();
     _loadCatalog();
-  }
-
-  Future<void> _restorePendingPurchase() async {
-    try {
-      final reference = await PendingBillPurchase.read(widget.userId, 'cable');
-      if (!mounted || reference == null) return;
-      setState(() {
-        _purchaseReference = reference;
-        _notice =
-            'Checking your previous Cable TV payment before you start another.';
-      });
-      await _checkPurchaseStatus();
-    } on ApiFailure catch (failure) {
-      if (mounted) setState(() => _error = failure.message);
-    }
   }
 
   @override
@@ -80,8 +64,7 @@ class _BuyCableScreenState extends State<BuyCableScreen> {
   }
 
   Future<void> _loadCatalog({bool forceRefresh = false}) async {
-    if (forceRefresh &&
-        (_loading || _verifying || _buying || _purchaseReference != null)) {
+    if (forceRefresh && (_loading || _verifying || _buying)) {
       return;
     }
     setState(() {
@@ -194,51 +177,6 @@ class _BuyCableScreenState extends State<BuyCableScreen> {
     return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20)}';
   }
 
-  Future<bool> _checkPurchaseStatus() async {
-    final reference = _purchaseReference;
-    if (reference == null) return false;
-    final existing = await widget.api.send(
-      'GET',
-      'purchases/${Uri.encodeComponent(reference)}',
-      token: widget.token,
-    );
-    if (!mounted || existing['found'] != true) {
-      if (mounted) {
-        setState(
-          () => _notice = 'No saved payment was found yet. If you retry, TongoPay will reuse the same reference.',
-        );
-      }
-      return false;
-    }
-    final status = existing['status'] as String? ?? 'pending';
-    if (status != 'pending') {
-      _clearVerification();
-      _purchaseReference = null;
-      await PendingBillPurchase.clear(widget.userId, 'cable');
-    }
-    if (!mounted) return true;
-    _showResult({
-      ...existing,
-      'reference': reference,
-      'kind': 'purchase',
-      'service': 'cable',
-    });
-    return true;
-  }
-
-  void _showResult(Map<String, dynamic> item) {
-    final owner = widget.userId;
-    showTransactionResult(
-      context,
-      item: item,
-      api: widget.api,
-      token: widget.token,
-      refresh: widget.onPurchased,
-      freshForm: widget,
-      onResolved: () => PendingBillPurchase.clear(owner, 'cable'),
-    );
-  }
-
   Future<void> _purchase() async {
     if (_buying) return;
     if (!widget.hasTransactionPin) {
@@ -261,79 +199,53 @@ class _BuyCableScreenState extends State<BuyCableScreen> {
       return;
     }
     final customer = _verifiedCustomer!;
-    final paymentPin = await Navigator.of(context).push<String>(
-      MaterialPageRoute(
-        builder: (_) => WalletPaymentPage(
-          title: 'Pay for cable TV',
-          serviceLabel: 'Package',
-          bundle: '${customer['provider']} ? ${_plan!['name']}',
-          customer: customer['customer_name']?.toString(),
-          recipient:
-              customer['smartcard_number']?.toString() ??
-              _smartcard.text.trim(),
-          total: price,
-          owner: widget.userId,
-        ),
-      ),
-    );
-    if (paymentPin == null || !mounted || _buying) return;
-
-    final retrying = _purchaseReference != null;
-
-    setState(() {
-      _buying = true;
-      _error = null;
-      _notice = null;
-    });
+    final reference = _newReference();
+    final owner = widget.userId;
+    setState(() => _buying = true);
     try {
-      if (retrying) {
-        await _checkPurchaseStatus();
-        return;
-      }
-      _purchaseReference ??= _newReference();
-      await PendingBillPurchase.save(
-        widget.userId,
-        'cable',
-        _purchaseReference!,
+      final item = await Navigator.of(context).push<Map<String, dynamic>>(
+        MaterialPageRoute(
+          builder: (_) => WalletPaymentPage(
+            title: 'Pay for cable TV',
+            serviceLabel: 'Package',
+            bundle: '${customer['provider']} ? ${_plan!['name']}',
+            customer: customer['customer_name']?.toString(),
+            recipient:
+                customer['smartcard_number']?.toString() ??
+                _smartcard.text.trim(),
+            total: price,
+            owner: widget.userId,
+            submit: (pin) => submitPurchase(
+              api: widget.api,
+              token: widget.token,
+              owner: owner,
+              service: 'cable',
+              reference: reference,
+              body: {
+                'validation_id': _validationId!,
+                'plan_id': '${_plan!['id']}',
+                'quoted_price': '$price',
+                'pin': pin,
+              },
+              details: {
+                'total': price,
+                'phone': customer['smartcard_number'] ?? _smartcard.text.trim(),
+                'name': _plan!['name'],
+              },
+            ),
+          ),
+        ),
       );
-      final result = await widget.api.send(
-        'POST',
-        'purchases/cable',
+      if (!mounted || item == null) return;
+      showTransactionResult(
+        context,
+        item: item,
+        api: widget.api,
         token: widget.token,
-        body: {
-          'reference': _purchaseReference!,
-          'validation_id': _validationId!,
-          'plan_id': '${_plan!['id']}',
-          'quoted_price': '$price',
-          'pin': paymentPin,
-        },
+        refresh: widget.onPurchased,
+        freshForm: widget,
+        onResolved: () => PendingBillPurchase.clear(owner, 'cable', reference),
       );
-      if (!mounted) return;
-      final resultItem = <String, dynamic>{
-        'reference': _purchaseReference,
-        ...result,
-        'kind': 'purchase',
-        'service': 'cable',
-      };
-      final status = result['status'] as String? ?? 'pending';
-      _clearVerification();
-      if (status != 'pending') {
-        _purchaseReference = null;
-        await PendingBillPurchase.clear(widget.userId, 'cable');
-      }
-      if (!mounted) return;
-      _showResult(resultItem);
-    } on ApiFailure catch (failure) {
-      if (mounted && failure.status == null && _purchaseReference != null) {
-        _showResult({
-          'kind': 'purchase',
-          'service': 'cable',
-          'reference': _purchaseReference,
-          'status': 'pending',
-        });
-        return;
-      }
-      if (mounted) setState(() => _error = failure.message);
     } finally {
       if (mounted) setState(() => _buying = false);
     }
@@ -354,6 +266,13 @@ class _BuyCableScreenState extends State<BuyCableScreen> {
               physics: const AlwaysScrollableScrollPhysics(),
               padding: AppTheme.pagePadding,
               children: [
+                PendingPurchaseLinks(
+                  owner: widget.userId,
+                  service: 'cable',
+                  api: widget.api,
+                  token: widget.token,
+                  refresh: widget.onPurchased,
+                ),
                 if (!widget.hasTransactionPin)
                   const _CableMessage(
                     'Set a transaction PIN in My account before purchasing.',
@@ -368,7 +287,7 @@ class _BuyCableScreenState extends State<BuyCableScreen> {
                   OutlinedButton.icon(
                     onPressed: widget.onAddMoney,
                     icon: const Icon(Icons.add),
-                    label: const Text('Add money'),
+                    label: const Text('Fund wallet'),
                   ),
                 if (_notice != null)
                   _CableMessage(
@@ -376,45 +295,15 @@ class _BuyCableScreenState extends State<BuyCableScreen> {
                     warning: !_available || !_purchaseAvailable,
                   ),
                 if ((_catalogueFailed ||
-                        !_available ||
-                        !_purchaseAvailable ||
-                        _providers.isEmpty) &&
-                    _purchaseReference == null)
+                    !_available ||
+                    !_purchaseAvailable ||
+                    _providers.isEmpty))
                   OutlinedButton.icon(
                     onPressed: _verifying || _buying
                         ? null
                         : () => _loadCatalog(forceRefresh: true),
                     icon: const Icon(Icons.refresh),
                     label: const Text('Refresh availability'),
-                  ),
-                if (_purchaseReference != null)
-                  OutlinedButton.icon(
-                    onPressed: _buying
-                        ? null
-                        : () async {
-                            setState(() {
-                              _buying = true;
-                              _error = null;
-                            });
-                            try {
-                              await _checkPurchaseStatus();
-                            } on ApiFailure catch (failure) {
-                              if (mounted) {
-                                setState(() => _error = failure.message);
-                              }
-                            } finally {
-                              if (mounted) setState(() => _buying = false);
-                            }
-                          },
-                    icon: _buying
-                        ? const SizedBox.square(
-                            dimension: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.refresh),
-                    label: Text(
-                      _buying ? 'Checking payment...' : 'Check payment status',
-                    ),
                   ),
                 DropdownButtonFormField<Map<String, dynamic>>(
                   initialValue: _provider,

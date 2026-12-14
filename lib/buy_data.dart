@@ -9,6 +9,7 @@ import 'app_theme.dart';
 import 'purchase_ui.dart';
 import 'transaction_result_screen.dart';
 import 'pending_bill_purchase.dart';
+import 'purchase_submission.dart';
 import 'wallet_payment_page.dart';
 import 'network_detection.dart';
 import 'network_logo_selector.dart';
@@ -47,7 +48,6 @@ class _BuyDataScreenState extends State<BuyDataScreen> {
   String? _network;
   String? _planId;
   String? _error;
-  String? _reference;
   String? _notice;
   final _scroll = ScrollController();
   bool _loadingNetworks = true;
@@ -61,7 +61,6 @@ class _BuyDataScreenState extends State<BuyDataScreen> {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _restorePending());
     _loadNetworks();
   }
 
@@ -133,7 +132,6 @@ class _BuyDataScreenState extends State<BuyDataScreen> {
         _loadingPlans = false;
         _error = null;
         _notice = null;
-        _reference = null;
       });
     }
     if (!loadPlans) return;
@@ -201,7 +199,6 @@ class _BuyDataScreenState extends State<BuyDataScreen> {
   Future<void> _chooseContact() async {
     setState(() {
       _selfRecipient = false;
-      _reference = null;
     });
     final permission = await FlutterContacts.permissions.request(
       PermissionType.read,
@@ -233,7 +230,6 @@ class _BuyDataScreenState extends State<BuyDataScreen> {
         setState(() {
           _selfRecipient = false;
           _phone.text = _normalizePhone(phone);
-          _reference = null;
           _error = null;
         });
         _detectNetworkFromPhone(_phone.text);
@@ -285,41 +281,6 @@ class _BuyDataScreenState extends State<BuyDataScreen> {
 
   int? get _owner => widget.user['id'] as int?;
 
-  Future<void> _restorePending() async {
-    final owner = _owner;
-    if (owner == null) return;
-    try {
-      final reference = await PendingBillPurchase.read(owner, 'data');
-      if (!mounted || reference == null || _buying) return;
-      _showResult({
-        'kind': 'purchase',
-        'service': 'data',
-        'reference': reference,
-        'status': 'pending',
-      });
-    } on Exception {
-      if (mounted) {
-        setState(() => _error = 'Could not read saved transaction status.');
-      }
-    }
-  }
-
-  void _showResult(Map<String, dynamic> item) {
-    final owner = _owner;
-
-    showTransactionResult(
-      context,
-      item: item,
-      api: widget.api,
-      token: widget.token,
-      refresh: widget.onPurchased,
-      onResolved: () async {
-        if (owner != null) await PendingBillPurchase.clear(owner, 'data');
-      },
-      freshForm: widget,
-    );
-  }
-
   Future<void> _purchase() async {
     if (_buying) return;
     if (!_hasTransactionPin) {
@@ -336,78 +297,50 @@ class _BuyDataScreenState extends State<BuyDataScreen> {
       );
       return;
     }
-    final paymentPin = await Navigator.of(context).push<String>(
-      MaterialPageRoute(
-        builder: (_) => WalletPaymentPage(
-          recipient: _phone.text.trim(),
-          bundle: plan['name']?.toString() ?? 'Data bundle',
-          total: price,
-          owner: _owner,
-        ),
-      ),
-    );
-    if (paymentPin == null || !mounted || _buying) return;
-    setState(() {
-      _buying = true;
-      _error = null;
-      _notice = null;
-      _reference ??= _newReference();
-    });
+    final reference = _newReference();
+    final owner = _owner;
+    setState(() => _buying = true);
     try {
-      final owner = _owner;
-      if (owner != null) {
-        final unresolved = await PendingBillPurchase.read(owner, 'data');
-        if (!mounted) return;
-        if (unresolved != null) {
-          _showResult({
-            'kind': 'purchase',
-            'service': 'data',
-            'reference': unresolved,
-            'status': 'pending',
-          });
-          return;
-        }
-        await PendingBillPurchase.save(owner, 'data', _reference!);
-      }
-      final result = await widget.api.send(
-        'POST',
-        'purchases/data',
-        token: widget.token,
-        body: {
-          'reference': _reference!,
-          'plan_id': _planId!,
-          'quoted_price': '$price',
-          'phone': _phone.text.trim(),
-          'pin': paymentPin,
-        },
+      final item = await Navigator.of(context).push<Map<String, dynamic>>(
+        MaterialPageRoute(
+          builder: (_) => WalletPaymentPage(
+            recipient: _phone.text.trim(),
+            bundle: plan['name']?.toString() ?? 'Data bundle',
+            total: price,
+            owner: _owner,
+            submit: (pin) => submitPurchase(
+              api: widget.api,
+              token: widget.token,
+              owner: owner,
+              service: 'data',
+              reference: reference,
+              body: {
+                'plan_id': _planId!,
+                'quoted_price': '$price',
+                'phone': _phone.text.trim(),
+                'pin': pin,
+              },
+              details: {
+                'total': price,
+                'phone': _phone.text.trim(),
+                'name': plan['name'],
+              },
+            ),
+          ),
+        ),
       );
-      if (!mounted) return;
-      final resultItem = <String, dynamic>{
-        'reference': _reference,
-        ...result,
-        'kind': 'purchase',
-        'service': 'data',
-      };
-      if (owner != null &&
-          ['successful', 'failed'].contains(result['status'])) {
-        await PendingBillPurchase.clear(owner, 'data');
-      }
-      if (!mounted) return;
-      _reference = null;
-      _showResult(resultItem);
-    } on ApiFailure catch (failure) {
-      if (mounted && failure.status == null && _reference != null) {
-        _showResult({
-          'kind': 'purchase',
-          'service': 'data',
-          'reference': _reference,
-          'status': 'pending',
-        });
-        return;
-      }
-      final owner = _owner;
-      if (owner != null) await PendingBillPurchase.clear(owner, 'data');
-      if (mounted) setState(() => _error = failure.message);
+      if (!mounted || item == null) return;
+      showTransactionResult(
+        context,
+        item: item,
+        api: widget.api,
+        token: widget.token,
+        refresh: widget.onPurchased,
+        freshForm: widget,
+        onResolved: owner == null
+            ? null
+            : () => PendingBillPurchase.clear(owner, 'data', reference),
+      );
     } finally {
       if (mounted) setState(() => _buying = false);
     }
@@ -438,6 +371,13 @@ class _BuyDataScreenState extends State<BuyDataScreen> {
               physics: const AlwaysScrollableScrollPhysics(),
               padding: AppTheme.pagePadding,
               children: [
+                PendingPurchaseLinks(
+                  owner: _owner,
+                  service: 'data',
+                  api: widget.api,
+                  token: widget.token,
+                  refresh: widget.onPurchased,
+                ),
                 if (_error != null)
                   _MessageCard(message: _error!, warning: true),
                 if (_error?.toLowerCase().contains(
@@ -448,7 +388,7 @@ class _BuyDataScreenState extends State<BuyDataScreen> {
                   OutlinedButton.icon(
                     onPressed: widget.onAddMoney,
                     icon: const Icon(Icons.add),
-                    label: const Text('Add money'),
+                    label: const Text('Fund wallet'),
                   ),
                 if (_notice != null)
                   _MessageCard(message: _notice!, warning: false),
@@ -473,6 +413,19 @@ class _BuyDataScreenState extends State<BuyDataScreen> {
                         style: Theme.of(context).textTheme.titleMedium,
                       ),
                       const SizedBox(height: 12),
+                      RecentRecipients(
+                        api: widget.api,
+                        token: widget.token,
+                        service: 'data',
+                        enabled: !_buying,
+                        onSelected: (phone) {
+                          setState(() {
+                            _selfRecipient = null;
+                            _phone.text = phone;
+                          });
+                          _detectNetworkFromPhone(phone);
+                        },
+                      ),
                       Row(
                         children: [
                           Expanded(
@@ -485,7 +438,6 @@ class _BuyDataScreenState extends State<BuyDataScreen> {
                                   _phone.text = _normalizePhone(
                                     widget.user['phone'] as String? ?? '',
                                   );
-                                  _reference = null;
                                 });
                                 _detectNetworkFromPhone(_phone.text);
                               },
@@ -528,7 +480,6 @@ class _BuyDataScreenState extends State<BuyDataScreen> {
                         onChanged: (value) {
                           setState(() {
                             _selfRecipient = null;
-                            _reference = null;
                           });
                           _detectNetworkFromPhone(value);
                         },
@@ -570,7 +521,6 @@ class _BuyDataScreenState extends State<BuyDataScreen> {
                             selectedPlanId: _planId,
                             onSelected: (plan) => setState(() {
                               _planId = plan['id'] as String?;
-                              _reference = null;
                             }),
                           ),
                         const SizedBox(height: 16),

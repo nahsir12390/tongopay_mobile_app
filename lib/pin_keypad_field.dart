@@ -20,10 +20,23 @@ class PinKeypadField extends StatelessWidget {
 
   Future<void> _openKeypad(BuildContext context) async {
     FocusScope.of(context).unfocus();
-    var digits = controller.text.length < 4 ? controller.text : '';
-    final title = decoration.labelText ?? 'Enter PIN';
+    await showFourDigitKeypad(
+      context,
+      title: decoration.labelText ?? 'Enter PIN',
+      initialDigits: controller.text,
+      onChanged: (value) => controller.text = value,
+    );
+  }
+
+  static Future<String?> showFourDigitKeypad(
+    BuildContext context, {
+    required String title,
+    String initialDigits = '',
+    ValueChanged<String>? onChanged,
+  }) {
+    var digits = initialDigits.length < 4 ? initialDigits : '';
     const green = tongoGreen;
-    await showModalBottomSheet<void>(
+    return showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
@@ -32,9 +45,10 @@ class PinKeypadField extends StatelessWidget {
       builder: (context) => StatefulBuilder(
         builder: (context, setState) {
           void updateDigits(String value) {
+            if (digits.length == 4) return;
             setState(() => digits = value);
-            controller.text = value;
-            if (value.length == 4) Navigator.pop(context);
+            onChanged?.call(value);
+            if (value.length == 4) Navigator.pop(context, value);
           }
 
           return SafeArea(

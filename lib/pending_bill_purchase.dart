@@ -1,7 +1,5 @@
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
-/// Keeps an unresolved bill reference available after the purchase screen or
-/// app is closed, so a retry cannot silently become a second transaction.
 class PendingBillPurchase {
   PendingBillPurchase._();
 
@@ -10,12 +8,30 @@ class PendingBillPurchase {
   static String _key(int userId, String service) =>
       'pending_bill_purchase_${userId}_$service';
 
-  static Future<String?> read(int userId, String service) =>
-      _storage.read(key: _key(userId, service));
+  static Future<Set<String>> references(int userId, String service) async {
+    final key = _key(userId, service);
+    final entries = await _storage.readAll();
+    return {
+      for (final entry in entries.entries)
+        if (entry.key == key || entry.key.startsWith('$key:')) entry.value,
+    };
+  }
 
   static Future<void> save(int userId, String service, String reference) =>
-      _storage.write(key: _key(userId, service), value: reference);
+      _storage.write(
+        key: '${_key(userId, service)}:$reference',
+        value: reference,
+      );
 
-  static Future<void> clear(int userId, String service) =>
-      _storage.delete(key: _key(userId, service));
+  static Future<void> clear(
+    int userId,
+    String service,
+    String reference,
+  ) async {
+    final key = _key(userId, service);
+    await _storage.delete(key: '$key:$reference');
+    if (await _storage.read(key: key) == reference) {
+      await _storage.delete(key: key);
+    }
+  }
 }

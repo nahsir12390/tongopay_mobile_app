@@ -2,6 +2,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'device_session.dart';
+import 'app_components.dart';
 import 'sign_in.dart';
 
 class WelcomeGate extends StatefulWidget {
@@ -50,7 +51,7 @@ class _WelcomeGateState extends State<WelcomeGate> {
   @override
   Widget build(BuildContext context) {
     if (_seen == null) {
-      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+      return const Scaffold(body: Center(child: TongoLoadingMark()));
     }
     if (_seen!) return SignInScreen(openRegistration: _createAccount);
 
@@ -67,7 +68,7 @@ class _WelcomeGateState extends State<WelcomeGate> {
                 Align(
                   alignment: Alignment.centerLeft,
                   child: Image.asset(
-                    'assets/tongopay-logo-transparent.png',
+                    'assets/tongopay-mark.png',
                     width: 84,
                     height: 60,
                     semanticLabel: 'TongoPay',

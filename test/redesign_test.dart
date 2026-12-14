@@ -115,6 +115,7 @@ void main() {
       expect(find.text('Awaiting confirmation'), findsOneWidget);
       expect(find.text('Review funding'), findsNothing);
       await tester.ensureVisible(find.text('Check status'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Check status'));
       await tester.pumpAndSettle();
       expect(find.text('Wallet funded!'), findsOneWidget);

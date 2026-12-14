@@ -167,3 +167,100 @@ class PurchaseBalance extends StatelessWidget {
     ),
   );
 }
+
+class RecentRecipients extends StatefulWidget {
+  const RecentRecipients({
+    super.key,
+    required this.api,
+    required this.token,
+    required this.service,
+    required this.enabled,
+    required this.onSelected,
+  });
+
+  final TongoPayApi api;
+  final String token;
+  final String service;
+  final bool enabled;
+  final ValueChanged<String> onSelected;
+
+  @override
+  State<RecentRecipients> createState() => _RecentRecipientsState();
+}
+
+class _RecentRecipientsState extends State<RecentRecipients> {
+  late final Future<List<String>> _numbers = _load();
+
+  Future<List<String>> _load() async {
+    final numbers = <String>{};
+    String? cursor;
+    try {
+      for (var page = 0; page < 3 && numbers.length < 8; page++) {
+        final query = Uri(
+          queryParameters: {'kind': 'purchase', 'cursor': ?cursor},
+        ).query;
+        final response = await widget.api.send(
+          'GET',
+          'transactions?$query',
+          token: widget.token,
+        );
+        final rows = response['data'];
+        if (rows is! List) break;
+        for (final row in rows.whereType<Map<String, dynamic>>()) {
+          final phone = row['phone'];
+          if (row['service'] == widget.service &&
+              row['status'] == 'successful' &&
+              phone is String &&
+              RegExp(r'^0[789][01][0-9]{8}$').hasMatch(phone)) {
+            numbers.add(phone);
+          }
+        }
+        final next = response['next_cursor'];
+        if (next is! String || next.isEmpty || next == cursor) break;
+        cursor = next;
+      }
+    } on ApiFailure {
+      // Manual entry remains available when history cannot be loaded.
+    }
+    return numbers.take(8).toList();
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<List<String>>(
+    future: _numbers,
+    builder: (context, snapshot) {
+      final numbers = snapshot.data ?? const [];
+      if (numbers.isEmpty) return const SizedBox.shrink();
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Recent recipients',
+              style: Theme.of(context).textTheme.titleSmall,
+            ),
+            const SizedBox(height: 6),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  for (final phone in numbers)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: ActionChip(
+                        label: Text(phone),
+                        onPressed: widget.enabled
+                            ? () => widget.onSelected(phone)
+                            : null,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      );
+    },
+  );
+}

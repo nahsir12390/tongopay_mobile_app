@@ -27,7 +27,7 @@ flutter:
   assets:
     - assets/paystack.png
     - assets/monnify.png
-    - assets/tongopay-logo-transparent.png
+    - assets/tongopay-mark.png
     - assets/Inter-OFL.txt
   fonts:
     - family: Inter

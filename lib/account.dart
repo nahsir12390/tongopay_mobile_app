@@ -108,6 +108,13 @@ class AccountPage extends StatelessWidget {
                     : 'Set up passcode',
                 onTap: () => onOpenPage('app-passcode'),
               ),
+              const Divider(indent: 56),
+              _AccountLink(
+                icon: Icons.fingerprint,
+                title: 'Biometrics',
+                subtitle: 'Manage unlock and payment preferences',
+                onTap: () => onOpenPage('biometrics'),
+              ),
             ],
           ),
         ),

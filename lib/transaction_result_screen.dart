@@ -3,6 +3,8 @@ import 'package:material_ui/material_ui.dart';
 
 import 'api.dart';
 import 'app_components.dart';
+import 'pending_bill_purchase.dart';
+import 'purchase_submission.dart';
 import 'support.dart';
 import 'transactions.dart';
 
@@ -38,13 +40,15 @@ class TransactionResultScreen extends StatefulWidget {
     required this.refresh,
     required this.freshForm,
     this.onResolved,
+    this.recoverOnOpen = false,
   });
 
   final Transaction item;
   final TongoPayApi api;
   final String token;
   final Future<void> Function() refresh;
-  final Widget freshForm;
+  final Widget? freshForm;
+  final bool recoverOnOpen;
   final Future<void> Function()? onResolved;
 
   @override
@@ -68,7 +72,7 @@ class _TransactionResultScreenState extends State<TransactionResultScreen> {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _sync();
+      if (mounted) _sync(check: widget.recoverOnOpen);
     });
   }
 
@@ -90,7 +94,10 @@ class _TransactionResultScreenState extends State<TransactionResultScreen> {
             body: _funding ? const {} : null,
           );
           if (!mounted) return;
-          if (_funding || result['found'] == true) {
+          if (_funding ||
+              (result['found'] == true &&
+                  result['reference'] == _reference &&
+                  hasPurchaseStatus(result))) {
             setState(() => _item.addAll(result));
           } else {
             setState(
@@ -143,11 +150,15 @@ class _TransactionResultScreenState extends State<TransactionResultScreen> {
         ? 'Successful'
         : _failed
         ? 'Failed'
+        : _item['status'] == 'unknown'
+        ? 'Unconfirmed'
         : 'Pending';
     final amount = _item['amount'];
     final face = _item['face_value'];
     final fee = _item['fee'];
-    final total = _item['total'] ?? amount;
+    final total = _funding
+        ? _item['total'] ?? amount
+        : amount ?? _item['total'];
     final date = DateTime.tryParse('${_item['created_at'] ?? ''}')?.toLocal();
     final local = MaterialLocalizations.of(context);
     final service = '${_item['name'] ?? _item['service'] ?? 'Wallet funding'}';
@@ -207,7 +218,9 @@ class _TransactionResultScreenState extends State<TransactionResultScreen> {
                 child: Text(
                   _failed
                       ? 'The provider reported that this transaction did not complete.'
-                      : 'Check the status before making another payment for this transaction.',
+                      : _item['status'] == 'unknown'
+                      ? 'TongoPay could not confirm whether the payment was received. Check this reference before repeating the same purchase.'
+                      : 'Your transaction is pending. Check its status before repeating the same purchase.',
                   textAlign: TextAlign.center,
                 ),
               ),
@@ -266,6 +279,8 @@ class _TransactionResultScreenState extends State<TransactionResultScreen> {
                         title: const Text('Electricity token'),
                         subtitle: SelectableText(code),
                       ),
+                    if (!_funding && _item['status'] == 'failed')
+                      const SummaryLine('Wallet reservation', 'Released'),
                     if (_item['status'] == 'refunded' ||
                         _item['status'] == 'reversed')
                       SummaryLine('Reversal status', '${_item['status']}'),
@@ -351,15 +366,22 @@ class _TransactionResultScreenState extends State<TransactionResultScreen> {
               onPressed: () => Navigator.pop(context),
               child: Text(_success ? 'Done' : 'Back to home'),
             ),
-            if (_success)
+            if (_success || !_funding)
               TextButton(
                 onPressed: _busy
                     ? null
-                    : () => Navigator.of(context).pushReplacement<void, void>(
-                        MaterialPageRoute(builder: (_) => widget.freshForm),
-                      ),
+                    : () {
+                        final form = widget.freshForm;
+                        if (form == null) {
+                          Navigator.pop(context);
+                        } else {
+                          Navigator.of(context).pushReplacement<void, void>(
+                            MaterialPageRoute(builder: (_) => form),
+                          );
+                        }
+                      },
                 child: Text(
-                  _funding ? 'Add money again' : 'Make another purchase',
+                  _funding ? 'Fund wallet again' : 'Make another purchase',
                 ),
               ),
           ],
@@ -367,4 +389,78 @@ class _TransactionResultScreenState extends State<TransactionResultScreen> {
       ),
     );
   }
+}
+
+class PendingPurchaseLinks extends StatefulWidget {
+  const PendingPurchaseLinks({
+    super.key,
+    required this.owner,
+    required this.service,
+    required this.api,
+    required this.token,
+    required this.refresh,
+  });
+
+  final int? owner;
+  final String service;
+  final TongoPayApi api;
+  final String token;
+  final Future<void> Function() refresh;
+
+  @override
+  State<PendingPurchaseLinks> createState() => _PendingPurchaseLinksState();
+}
+
+class _PendingPurchaseLinksState extends State<PendingPurchaseLinks> {
+  late Future<Set<String>> _references = _load();
+
+  Future<Set<String>> _load() async {
+    final owner = widget.owner;
+    if (owner == null) return {};
+    return PendingBillPurchase.references(owner, widget.service);
+  }
+
+  Future<void> _open(String reference) async {
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => TransactionResultScreen(
+          item: {
+            'kind': 'purchase',
+            'service': widget.service,
+            'reference': reference,
+            'status': 'unknown',
+          },
+          api: widget.api,
+          token: widget.token,
+          refresh: widget.refresh,
+          freshForm: null,
+          recoverOnOpen: true,
+          onResolved: () => PendingBillPurchase.clear(
+            widget.owner!,
+            widget.service,
+            reference,
+          ),
+        ),
+      ),
+    );
+    if (mounted) setState(() => _references = _load());
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<Set<String>>(
+    future: _references,
+    builder: (_, snapshot) {
+      final references = snapshot.data;
+      if (references == null || references.isEmpty) {
+        return const SizedBox.shrink();
+      }
+      return ExpansionTile(
+        title: Text('Track previous payments (${references.length})'),
+        children: [
+          for (final reference in references)
+            ListTile(title: Text(reference), onTap: () => _open(reference)),
+        ],
+      );
+    },
+  );
 }

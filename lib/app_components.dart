@@ -65,7 +65,7 @@ class BalanceCard extends StatelessWidget {
     this.onToggle,
     this.onAdd,
     this.onHistory,
-    this.addLabel = 'Add money',
+    this.addLabel = 'Fund wallet',
   });
 
   final int? amount;
@@ -249,6 +249,8 @@ class LoadingSkeleton extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          const Center(child: TongoLoadingMark()),
+          const SizedBox(height: 12),
           for (final height in [48.0, 88.0, 64.0])
             Container(
               height: height,
@@ -260,6 +262,47 @@ class LoadingSkeleton extends StatelessWidget {
             ),
         ],
       ),
+    ),
+  );
+}
+
+class TongoLoadingMark extends StatefulWidget {
+  const TongoLoadingMark({super.key});
+
+  @override
+  State<TongoLoadingMark> createState() => _TongoLoadingMarkState();
+}
+
+class _TongoLoadingMarkState extends State<TongoLoadingMark>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _pulse = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 850),
+  );
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _pulse.stop();
+      _pulse.value = 0;
+    } else if (!_pulse.isAnimating) {
+      _pulse.repeat(reverse: true);
+    }
+  }
+
+  @override
+  void dispose() {
+    _pulse.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    label: 'Loading',
+    child: ScaleTransition(
+      scale: Tween<double>(begin: 0.9, end: 1.0).animate(_pulse),
+      child: Image.asset('assets/tongopay-mark.png', width: 64, height: 48),
     ),
   );
 }

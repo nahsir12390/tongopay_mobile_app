@@ -9,6 +9,7 @@ import 'app_theme.dart';
 import 'purchase_ui.dart';
 import 'transaction_result_screen.dart';
 import 'pending_bill_purchase.dart';
+import 'purchase_submission.dart';
 import 'wallet_payment_page.dart';
 import 'network_detection.dart';
 import 'network_logo_selector.dart';
@@ -51,7 +52,6 @@ class _BuyAirtimeScreenState extends State<BuyAirtimeScreen> {
   String? _error;
   String? _notice;
   final _scroll = ScrollController();
-  String? _reference;
   bool? _selfRecipient;
   bool _hasTransactionPin = false;
   bool _rateWasDetected = false;
@@ -60,7 +60,6 @@ class _BuyAirtimeScreenState extends State<BuyAirtimeScreen> {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) => _restorePending());
     _hasTransactionPin = widget.hasTransactionPin;
     _loadCatalog();
   }
@@ -75,7 +74,6 @@ class _BuyAirtimeScreenState extends State<BuyAirtimeScreen> {
   Future<void> _chooseContact() async {
     setState(() {
       _selfRecipient = false;
-      _reference = null;
     });
     final permission = await FlutterContacts.permissions.request(
       PermissionType.read,
@@ -106,7 +104,6 @@ class _BuyAirtimeScreenState extends State<BuyAirtimeScreen> {
       if (phone != null && mounted) {
         setState(() {
           _phone.text = _normalizePhone(phone);
-          _reference = null;
           _error = null;
         });
         _detectNetworkFromPhone(_phone.text);
@@ -208,7 +205,6 @@ class _BuyAirtimeScreenState extends State<BuyAirtimeScreen> {
       setState(() {
         _rate = match;
         _rateWasDetected = true;
-        _reference = null;
         _error = null;
         _notice = null;
       });
@@ -239,41 +235,6 @@ class _BuyAirtimeScreenState extends State<BuyAirtimeScreen> {
 
   int? get _owner => widget.user['id'] as int?;
 
-  Future<void> _restorePending() async {
-    final owner = _owner;
-    if (owner == null) return;
-    try {
-      final reference = await PendingBillPurchase.read(owner, 'airtime');
-      if (!mounted || reference == null || _buying) return;
-      _showResult({
-        'kind': 'purchase',
-        'service': 'airtime',
-        'reference': reference,
-        'status': 'pending',
-      });
-    } on Exception {
-      if (mounted) {
-        setState(() => _error = 'Could not read saved transaction status.');
-      }
-    }
-  }
-
-  void _showResult(Map<String, dynamic> item) {
-    final owner = _owner;
-
-    showTransactionResult(
-      context,
-      item: item,
-      api: widget.api,
-      token: widget.token,
-      refresh: widget.onPurchased,
-      onResolved: () async {
-        if (owner != null) await PendingBillPurchase.clear(owner, 'airtime');
-      },
-      freshForm: widget,
-    );
-  }
-
   Future<void> _purchase() async {
     if (_buying) return;
     if (!_hasTransactionPin) {
@@ -286,87 +247,56 @@ class _BuyAirtimeScreenState extends State<BuyAirtimeScreen> {
     if (faceValue == null || quoted == null || _rate == null) return;
     final network = '${_rate!['network']}';
     final recipient = _phone.text.trim();
-    final paymentPin = await Navigator.of(context).push<String>(
-      MaterialPageRoute(
-        builder: (_) => WalletPaymentPage(
-          title: 'Pay for airtime',
-          serviceLabel: 'Network',
-          bundle: network,
-          recipient: recipient,
-          faceValue: faceValue,
-          total: quoted,
-          owner: _owner,
-        ),
-      ),
-    );
-    if (paymentPin == null || !mounted || _buying) return;
-
-    setState(() {
-      _buying = true;
-      _error = null;
-      _notice = null;
-      _reference ??= _newReference();
-    });
+    final reference = _newReference();
+    final owner = _owner;
+    setState(() => _buying = true);
     try {
-      final owner = _owner;
-      if (owner != null) {
-        final unresolved = await PendingBillPurchase.read(owner, 'airtime');
-        if (!mounted) return;
-        if (unresolved != null) {
-          _showResult({
-            'kind': 'purchase',
-            'service': 'airtime',
-            'reference': unresolved,
-            'status': 'pending',
-          });
-          return;
-        }
-        await PendingBillPurchase.save(owner, 'airtime', _reference!);
-      }
-      final result = await widget.api.send(
-        'POST',
-        'purchases/airtime',
-        token: widget.token,
-        body: {
-          'reference': _reference!,
-          'rate_id': '${_rate!['id']}',
-          'amount': _amount.text.trim(),
-          'quoted_price': '$quoted',
-          'phone': _phone.text.trim(),
-          'pin': paymentPin,
-        },
+      final item = await Navigator.of(context).push<Map<String, dynamic>>(
+        MaterialPageRoute(
+          builder: (_) => WalletPaymentPage(
+            title: 'Pay for airtime',
+            serviceLabel: 'Network',
+            bundle: network,
+            recipient: recipient,
+            faceValue: faceValue,
+            total: quoted,
+            owner: _owner,
+            submit: (pin) => submitPurchase(
+              api: widget.api,
+              token: widget.token,
+              owner: owner,
+              service: 'airtime',
+              reference: reference,
+              body: {
+                'rate_id': '${_rate!['id']}',
+                'amount': _amount.text.trim(),
+                'quoted_price': '$quoted',
+                'phone': _phone.text.trim(),
+                'pin': pin,
+              },
+              details: {
+                'face_value': faceValue,
+                'fee': quoted - faceValue,
+                'total': quoted,
+                'phone': recipient,
+                'name': network,
+              },
+            ),
+          ),
+        ),
       );
-      if (!mounted) return;
-      final resultItem = <String, dynamic>{
-        'reference': _reference,
-        ...result,
-        'kind': 'purchase',
-        'service': 'airtime',
-        'face_value': faceValue,
-        'fee': quoted - faceValue,
-        'total': quoted,
-      };
-      if (owner != null &&
-          ['successful', 'failed'].contains(result['status'])) {
-        await PendingBillPurchase.clear(owner, 'airtime');
-      }
-      if (!mounted) return;
-      _reference = null;
-      if (!mounted) return;
-      _showResult(resultItem);
-    } on ApiFailure catch (failure) {
-      if (mounted && failure.status == null && _reference != null) {
-        _showResult({
-          'kind': 'purchase',
-          'service': 'airtime',
-          'reference': _reference,
-          'status': 'pending',
-        });
-        return;
-      }
-      final owner = _owner;
-      if (owner != null) await PendingBillPurchase.clear(owner, 'airtime');
-      if (mounted) setState(() => _error = failure.message);
+      if (!mounted || item == null) return;
+      showTransactionResult(
+        context,
+        item: item,
+        api: widget.api,
+        token: widget.token,
+        refresh: widget.onPurchased,
+        freshForm: widget,
+        onResolved: owner == null
+            ? null
+            : () => PendingBillPurchase.clear(owner, 'airtime', reference),
+      );
     } finally {
       if (mounted) setState(() => _buying = false);
     }
@@ -387,6 +317,13 @@ class _BuyAirtimeScreenState extends State<BuyAirtimeScreen> {
               physics: const AlwaysScrollableScrollPhysics(),
               padding: AppTheme.pagePadding,
               children: [
+                PendingPurchaseLinks(
+                  owner: _owner,
+                  service: 'airtime',
+                  api: widget.api,
+                  token: widget.token,
+                  refresh: widget.onPurchased,
+                ),
                 if (_error != null) _AirtimeMessage(_error!, warning: true),
                 if (_error?.toLowerCase().contains(
                           'insufficient wallet balance',
@@ -396,7 +333,7 @@ class _BuyAirtimeScreenState extends State<BuyAirtimeScreen> {
                   OutlinedButton.icon(
                     onPressed: widget.onAddMoney,
                     icon: const Icon(Icons.add),
-                    label: const Text('Add money'),
+                    label: const Text('Fund wallet'),
                   ),
                 if (_notice != null)
                   _AirtimeMessage(_notice!, warning: !_available),
@@ -418,6 +355,19 @@ class _BuyAirtimeScreenState extends State<BuyAirtimeScreen> {
                           style: Theme.of(context).textTheme.titleMedium,
                         ),
                         const SizedBox(height: 12),
+                        RecentRecipients(
+                          api: widget.api,
+                          token: widget.token,
+                          service: 'airtime',
+                          enabled: !_buying,
+                          onSelected: (phone) {
+                            setState(() {
+                              _selfRecipient = null;
+                              _phone.text = phone;
+                            });
+                            _detectNetworkFromPhone(phone);
+                          },
+                        ),
                         Row(
                           children: [
                             Expanded(
@@ -430,7 +380,6 @@ class _BuyAirtimeScreenState extends State<BuyAirtimeScreen> {
                                     _phone.text = _normalizePhone(
                                       widget.user['phone'] as String? ?? '',
                                     );
-                                    _reference = null;
                                   });
                                   _detectNetworkFromPhone(_phone.text);
                                 },
@@ -450,7 +399,7 @@ class _BuyAirtimeScreenState extends State<BuyAirtimeScreen> {
                         const SizedBox(height: 12),
                         TextFormField(
                           controller: _phone,
-                          enabled: !_buying && _selfRecipient == false,
+                          enabled: !_buying,
                           keyboardType: TextInputType.phone,
                           maxLength: 11,
                           decoration: InputDecoration(
@@ -465,31 +414,26 @@ class _BuyAirtimeScreenState extends State<BuyAirtimeScreen> {
                                   )
                                 : null,
                           ),
-                          validator: (value) => _selfRecipient == null
-                              ? 'Choose Self or Others first.'
-                              : RegExp(r'^0[789][01][0-9]{8}$')
-                                    .hasMatch(value?.trim() ?? '')
+                          validator: (value) =>
+                              RegExp(r'^0[789][01][0-9]{8}$')
+                                  .hasMatch(value?.trim() ?? '')
                               ? null
                               : 'Enter a valid Nigerian phone number.',
                           onChanged: (value) {
-                            _reference = null;
+                            if (_selfRecipient != null) {
+                              setState(() => _selfRecipient = null);
+                            }
                             _detectNetworkFromPhone(value);
                           },
                         ),
                         const SizedBox(height: 16),
-                        Text(
-                          'Choose a network',
-                          style: Theme.of(context).textTheme.titleSmall,
-                        ),
-                        const SizedBox(height: 10),
                         NetworkLogoSelector(
                           networks: _rates
                               .map((rate) => rate['network'] as String?)
                               .whereType<String>()
                               .toList(),
                           selectedNetwork: _rate?['network'] as String?,
-                          enabled:
-                              !_buying && _available && _selfRecipient != null,
+                          enabled: !_buying && _available,
                           onSelected: (network) {
                             final selected = _rates
                                 .where((rate) => rate['network'] == network)
@@ -497,7 +441,6 @@ class _BuyAirtimeScreenState extends State<BuyAirtimeScreen> {
                             setState(() {
                               _rate = selected;
                               _rateWasDetected = false;
-                              _reference = null;
                               _error = null;
                               _notice = null;
                             });
@@ -505,11 +448,7 @@ class _BuyAirtimeScreenState extends State<BuyAirtimeScreen> {
                         ),
                         const SizedBox(height: 18),
                         FilledButton.icon(
-                          onPressed:
-                              _buying ||
-                                  !_available ||
-                                  _rate == null ||
-                                  _selfRecipient == null
+                          onPressed: _buying || !_available || _rate == null
                               ? null
                               : _continueToAmount,
                           icon: const Icon(Icons.arrow_forward),
@@ -564,7 +503,6 @@ class _BuyAirtimeScreenState extends State<BuyAirtimeScreen> {
                             return null;
                           },
                           onChanged: (_) => setState(() {
-                            _reference = null;
                             _step = 1;
                           }),
                         ),
@@ -597,7 +535,6 @@ class _BuyAirtimeScreenState extends State<BuyAirtimeScreen> {
                                           ? null
                                           : (_) => setState(() {
                                               _amount.text = '$amount';
-                                              _reference = null;
                                               _step = 1;
                                             }),
                                     ),

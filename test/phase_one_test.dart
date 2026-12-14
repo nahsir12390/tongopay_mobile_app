@@ -8,6 +8,78 @@ import 'package:tongopay_mobile/sign_in.dart';
 
 void main() {
   setUp(() => FlutterSecureStorage.setMockInitialValues({}));
+  testWidgets('passcode-only device hides biometric unlock', (tester) async {
+    FlutterSecureStorage.setMockInitialValues({
+      'device_unlock_access_token': 'test-token',
+      'quick_unlock_passcode_only': 'true',
+    });
+    await tester.pumpWidget(MaterialApp(home: SignInScreen(api: _TestApi())));
+    await tester.pumpAndSettle();
+    expect(find.text('Use TongoPay passcode'), findsOneWidget);
+    expect(find.text('Unlock with this device'), findsNothing);
+  });
+
+  testWidgets('remembered account uses the four-digit web passcode', (
+    tester,
+  ) async {
+    FlutterSecureStorage.setMockInitialValues({
+      'device_unlock_access_token': 'test-token',
+    });
+    final api = _TestApi();
+    await tester.pumpWidget(MaterialApp(home: SignInScreen(api: api)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Use TongoPay passcode'));
+    await tester.pumpAndSettle();
+    expect(find.bySemanticsLabel('0 of 4 digits entered'), findsOneWidget);
+    for (final digit in ['0', '1', '2', '3']) {
+      await tester.tap(find.text(digit));
+      await tester.pumpAndSettle();
+    }
+    expect(find.text('@test-customer'), findsOneWidget);
+    expect(api.calls, [
+      'GET account/app-passcode/verify',
+      'POST account/app-passcode/verify',
+      'GET dashboard',
+    ]);
+  });
+
+  testWidgets('switch account removes the remembered mobile session', (
+    tester,
+  ) async {
+    FlutterSecureStorage.setMockInitialValues({
+      'device_unlock_access_token': 'test-token',
+    });
+    final api = _TestApi();
+    await tester.pumpWidget(MaterialApp(home: SignInScreen(api: api)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Switch account'));
+    await tester.pumpAndSettle();
+    expect(find.text('Sign in to TongoPay'), findsOneWidget);
+    expect(find.text('Use TongoPay passcode'), findsNothing);
+    expect(api.calls.last, 'DELETE session');
+    expect(
+      await const FlutterSecureStorage().read(
+        key: 'device_unlock_access_token',
+      ),
+      isNull,
+    );
+  });
+
+  testWidgets('expired session falls back to full sign-in', (tester) async {
+    FlutterSecureStorage.setMockInitialValues({
+      'device_unlock_access_token': 'test-token',
+    });
+    final api = _TestApi()..expired = true;
+    await tester.pumpWidget(MaterialApp(home: SignInScreen(api: api)));
+    await tester.pumpAndSettle();
+    expect(find.text('Sign in to TongoPay'), findsOneWidget);
+    expect(
+      find.text('Your session has expired. Sign in again.'),
+      findsOneWidget,
+    );
+    expect(find.text('Use TongoPay passcode'), findsNothing);
+  });
+
   testWidgets('Native Google sign-in opens the authenticated dashboard', (
     tester,
   ) async {
@@ -103,7 +175,7 @@ void main() {
     expect(api.calls.last, 'DELETE session');
   });
 
-  testWidgets('dashboard preview supports balance visibility and navigation', (
+  testWidgets('unauthenticated sign-in has no dashboard preview', (
     tester,
   ) async {
     await tester.pumpWidget(const TongoPayApp());
@@ -116,24 +188,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Sign in to TongoPay'), findsOneWidget);
 
-    final preview = find.text('Preview dashboard');
-    await tester.ensureVisible(preview);
-    await tester.tap(preview);
-    await tester.pumpAndSettle();
-    expect(find.text('Dashboard preview'), findsOneWidget);
-    expect(find.text('₦0.00'), findsOneWidget);
-
-    await tester.tap(find.byTooltip('Hide balance'));
-    await tester.pump();
-    expect(find.text('••••••'), findsOneWidget);
-
-    await tester.tap(find.text('Fund wallet'));
-    await tester.pumpAndSettle();
-    expect(find.text('Wallet'), findsNWidgets(2));
-
-    await tester.tap(find.text('Activity'));
-    await tester.pumpAndSettle();
-    expect(find.text('Transactions'), findsOneWidget);
+    expect(find.text('Preview dashboard'), findsNothing);
   });
 }
 
@@ -166,6 +221,7 @@ class _TestGoogleSignIn extends GoogleSignInPlatform {
 
 class _TestApi extends TongoPayApi {
   final calls = <String>[];
+  bool expired = false;
 
   @override
   Future<Map<String, dynamic>> send(
@@ -189,6 +245,14 @@ class _TestApi extends TongoPayApi {
         expect(body?['login'], 'test-customer');
         expect(body?['password'], 'test-password');
         return {'access_token': 'test-token'};
+      case 'GET account/app-passcode/verify':
+        if (expired) throw const ApiFailure('Expired', status: 401);
+        expect(token, 'test-token');
+        return {'has_app_passcode': true};
+      case 'POST account/app-passcode/verify':
+        expect(token, 'test-token');
+        expect(body?['passcode'], '0123');
+        return {'has_app_passcode': true};
       case 'GET dashboard':
         expect(token, 'test-token');
         return {

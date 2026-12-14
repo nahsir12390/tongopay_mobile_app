@@ -89,7 +89,7 @@ class Dashboard extends StatelessWidget {
           visible: balanceVisible,
           onToggle: onToggleBalance,
           onAdd: onAddMoney,
-          addLabel: preview ? 'Fund wallet' : 'Add money',
+          addLabel: 'Fund wallet',
           onHistory: () => onSelectTab(1),
         ),
         if (error != null) ...[

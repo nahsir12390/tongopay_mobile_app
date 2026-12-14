@@ -489,7 +489,7 @@ class _WalletFundingScreenState extends State<WalletFundingScreen>
   Widget build(BuildContext context) => PopScope(
     canPop: !_initializing,
     child: AppScaffold(
-      title: 'Add money',
+      title: 'Fund wallet',
       body: RefreshIndicator(
         onRefresh: _loadWallet,
         child: ListView(

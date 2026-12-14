@@ -16,7 +16,16 @@ class DeviceSession {
 
   static Future<void> clear() => _storage.delete(key: _tokenKey);
 
+  static const _passcodeOnlyKey = 'quick_unlock_passcode_only';
+
+  static Future<bool> passcodeOnly() async =>
+      await _storage.read(key: _passcodeOnlyKey) == 'true';
+
+  static Future<void> setPasscodeOnly(bool enabled) =>
+      _storage.write(key: _passcodeOnlyKey, value: enabled.toString());
+
   static Future<bool> authenticate() async {
+    if (await passcodeOnly()) return false;
     final auth = LocalAuthentication();
     if (!await auth.isDeviceSupported()) return false;
     return auth.authenticate(

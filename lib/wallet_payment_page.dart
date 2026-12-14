@@ -17,6 +17,7 @@ class WalletPaymentPage extends StatefulWidget {
     this.faceValue,
     required this.total,
     required this.owner,
+    required this.submit,
   });
 
   final String recipient;
@@ -27,6 +28,7 @@ class WalletPaymentPage extends StatefulWidget {
   final int? faceValue;
   final int total;
   final int? owner;
+  final Future<Map<String, dynamic>> Function(String pin) submit;
 
   @override
   State<WalletPaymentPage> createState() => _WalletPaymentPageState();
@@ -37,6 +39,8 @@ class _WalletPaymentPageState extends State<WalletPaymentPage> {
   final _form = GlobalKey<FormState>();
   late final Future<bool> _biometrics = _isEnabled();
   bool _authenticating = false;
+  bool _submitting = false;
+  String? _paymentError;
   String? _biometricError;
 
   Future<bool> _isEnabled() async {
@@ -50,6 +54,7 @@ class _WalletPaymentPageState extends State<WalletPaymentPage> {
   }
 
   Future<void> _authorize() async {
+    if (_authenticating || _submitting) return;
     setState(() {
       _authenticating = true;
       _biometricError = null;
@@ -57,7 +62,7 @@ class _WalletPaymentPageState extends State<WalletPaymentPage> {
     try {
       final pin = await PaymentBiometrics.authorize(widget.owner!);
       if (mounted && pin != null && RegExp(r'^[0-9]{4}$').hasMatch(pin)) {
-        Navigator.pop(context, pin);
+        await _pay(pin);
         return;
       }
     } on Exception {
@@ -75,6 +80,31 @@ class _WalletPaymentPageState extends State<WalletPaymentPage> {
     }
   }
 
+  Future<void> _pay(String pin) async {
+    if (_submitting) return;
+    setState(() {
+      _submitting = true;
+      _paymentError = null;
+    });
+    _pin.clear();
+    var completed = false;
+    try {
+      final result = await widget.submit(pin);
+      completed = true;
+      if (mounted) Navigator.pop(context, result);
+    } on ApiFailure catch (failure) {
+      if (mounted) setState(() => _paymentError = failure.message);
+    } on Exception {
+      if (mounted) {
+        setState(
+          () => _paymentError = 'Could not prepare payment on this device.',
+        );
+      }
+    } finally {
+      if (mounted && !completed) setState(() => _submitting = false);
+    }
+  }
+
   @override
   void dispose() {
     _pin.dispose();
@@ -82,81 +112,97 @@ class _WalletPaymentPageState extends State<WalletPaymentPage> {
   }
 
   @override
-  Widget build(BuildContext context) => AppScaffold(
-    title: widget.title,
-    body: Form(
-      key: _form,
-      child: ListView(
-        padding: AppTheme.pagePadding,
-        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-        children: [
-          _paymentTotal(context),
-          const SizedBox(height: 16),
-          Card(
-            child: Padding(
-              padding: AppTheme.pagePadding,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  const SectionHeading('Purchase details'),
-                  const SizedBox(height: 8),
-                  SummaryLine(widget.serviceLabel, widget.bundle),
-                  if (widget.customer case final String customer)
-                    SummaryLine('Customer', customer),
-                  if (widget.faceValue case final int value) ...[
-                    SummaryLine('Service amount', formatNaira(value)),
-                    if (widget.total != value)
-                      SummaryLine(
-                        widget.total < value ? 'Discount' : 'Service fee',
-                        formatNaira((widget.total - value).abs()),
-                      ),
+  Widget build(BuildContext context) => PopScope(
+    canPop: !_submitting && !_authenticating,
+    child: AppScaffold(
+      title: widget.title,
+      body: Form(
+        key: _form,
+        child: ListView(
+          padding: AppTheme.pagePadding,
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          children: [
+            _paymentTotal(context),
+            const SizedBox(height: 16),
+            Card(
+              child: Padding(
+                padding: AppTheme.pagePadding,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    const SectionHeading('Purchase details'),
+                    const SizedBox(height: 8),
+                    SummaryLine(widget.serviceLabel, widget.bundle),
+                    if (widget.customer case final String customer)
+                      SummaryLine('Customer', customer),
+                    if (widget.faceValue case final int value) ...[
+                      SummaryLine('Service amount', formatNaira(value)),
+                      if (widget.total != value)
+                        SummaryLine(
+                          widget.total < value ? 'Discount' : 'Service fee',
+                          formatNaira((widget.total - value).abs()),
+                        ),
+                    ],
+                    const Divider(height: 20),
+                    SummaryLine('Recipient number', widget.recipient),
                   ],
-                  const Divider(height: 20),
-                  SummaryLine('Recipient number', widget.recipient),
-                ],
+                ),
               ),
             ),
-          ),
-          const SizedBox(height: 16),
-          const SectionHeading('Approve payment'),
-          const SizedBox(height: 8),
-          FutureBuilder<bool>(
-            future: _biometrics,
-            builder: (context, snapshot) => snapshot.data == true
-                ? OutlinedButton.icon(
-                    onPressed: _authenticating ? null : _authorize,
-                    icon: const Icon(Icons.fingerprint),
-                    label: const Text('Pay with biometrics'),
-                  )
-                : const SizedBox.shrink(),
-          ),
-          if (_biometricError case final String error)
-            MessageState(error, icon: Icons.info_outline),
-          PinKeypadField(
-            enabled: !_authenticating,
-            controller: _pin,
-            obscureText: true,
-            decoration: const InputDecoration(
-              labelText: 'Transaction PIN',
-              counterText: '',
-            ),
-            validator: (value) => RegExp(r'^[0-9]{4}$').hasMatch(value ?? '')
-                ? null
-                : 'Enter your 4-digit transaction PIN.',
-          ),
-          const SizedBox(height: 16),
-          FilledButton.icon(
-            onPressed: _authenticating
-                ? null
-                : () {
-                    if (_form.currentState!.validate()) {
-                      Navigator.pop(context, _pin.text);
-                    }
-                  },
-            icon: const Icon(Icons.lock_outline),
-            label: Text('Pay ${formatNaira(widget.total)}'),
-          ),
-        ],
+            const SizedBox(height: 16),
+            if (_submitting)
+              const Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SectionHeading('Processing transaction'),
+                  LoadingSkeleton(label: 'Submitting payment'),
+                ],
+              )
+            else ...[
+              const SectionHeading('Approve payment'),
+              if (_paymentError case final String error)
+                MessageState(error, icon: Icons.error_outline),
+              const SizedBox(height: 8),
+              FutureBuilder<bool>(
+                future: _biometrics,
+                builder: (context, snapshot) => snapshot.data == true
+                    ? OutlinedButton.icon(
+                        onPressed: _authenticating ? null : _authorize,
+                        icon: const Icon(Icons.fingerprint),
+                        label: const Text('Pay with biometrics'),
+                      )
+                    : const SizedBox.shrink(),
+              ),
+              if (_biometricError case final String error)
+                MessageState(error, icon: Icons.info_outline),
+              PinKeypadField(
+                enabled: !_authenticating,
+                controller: _pin,
+                obscureText: true,
+                decoration: const InputDecoration(
+                  labelText: 'Transaction PIN',
+                  counterText: '',
+                ),
+                validator: (value) =>
+                    RegExp(r'^[0-9]{4}$').hasMatch(value ?? '')
+                    ? null
+                    : 'Enter your 4-digit transaction PIN.',
+              ),
+              const SizedBox(height: 16),
+              FilledButton.icon(
+                onPressed: _authenticating
+                    ? null
+                    : () {
+                        if (_form.currentState!.validate()) {
+                          _pay(_pin.text);
+                        }
+                      },
+                icon: const Icon(Icons.lock_outline),
+                label: Text('Pay ${formatNaira(widget.total)}'),
+              ),
+            ],
+          ],
+        ),
       ),
     ),
   );

@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 
 import 'account.dart';
 import 'account_settings.dart';
+import 'biometric_settings.dart';
 import 'api.dart';
 import 'app_components.dart';
 import 'app_theme.dart';
@@ -42,6 +43,7 @@ class _CustomerHomeState extends State<CustomerHome>
   Map<String, dynamic>? _dashboard;
   bool _loading = false;
   Future<void>? _dashboardRequest;
+  Timer? _pendingRefresh;
   bool _activityOpened = false;
   int _activityRevision = 0;
   bool _walletNeedsReconciliation = false;
@@ -133,6 +135,7 @@ class _CustomerHomeState extends State<CustomerHome>
 
   @override
   void dispose() {
+    _pendingRefresh?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -142,6 +145,7 @@ class _CustomerHomeState extends State<CustomerHome>
     if (state == AppLifecycleState.hidden ||
         state == AppLifecycleState.paused) {
       _backgroundedAt ??= DateTime.now();
+      _pendingRefresh?.cancel();
       return;
     }
     if (state != AppLifecycleState.resumed) return;
@@ -159,7 +163,21 @@ class _CustomerHomeState extends State<CustomerHome>
   }
 
   Future<void> _presentUnlockGate() async {
+    bool passcodeOnly;
+    try {
+      passcodeOnly = await DeviceSession.passcodeOnly();
+    } on Exception {
+      passcodeOnly = true;
+    }
     if (!mounted) return;
+    if (passcodeOnly) {
+      final navigator = Navigator.of(context);
+      navigator.popUntil(
+        (route) => route == ModalRoute.of(context) || route.isFirst,
+      );
+      if (navigator.canPop()) navigator.pop('lock');
+      return;
+    }
     await Navigator.of(context, rootNavigator: true).push<void>(
       MaterialPageRoute<void>(
         builder: (_) => _DeviceUnlockGate(
@@ -176,6 +194,24 @@ class _CustomerHomeState extends State<CustomerHome>
 
   Future<void> _refresh() => _dashboardRequest ??= _fetchDashboard()
       .whenComplete(() => _dashboardRequest = null);
+
+  Map<String, Object?> _recentStatuses(Map<String, dynamic>? dashboard) => {
+    for (final row
+        in (dashboard?['recent_activity'] as List? ?? const [])
+            .whereType<Map<String, dynamic>>())
+      if (row['reference'] is String) row['reference'] as String: row['status'],
+  };
+
+  void _schedulePendingRefresh() {
+    _pendingRefresh?.cancel();
+    if (_backgroundedAt != null ||
+        !_recentStatuses(_dashboard).containsValue('pending')) {
+      return;
+    }
+    _pendingRefresh = Timer(const Duration(seconds: 15), () {
+      if (mounted && _backgroundedAt == null) unawaited(_refresh());
+    });
+  }
 
   Future<void> _refreshAfterTransaction() async {
     await _dashboardRequest;
@@ -202,6 +238,16 @@ class _CustomerHomeState extends State<CustomerHome>
         );
       }
       setState(() {
+        final previous = _recentStatuses(_dashboard);
+        final latest = _recentStatuses(data);
+        if (previous.entries.any(
+          (entry) =>
+              entry.value == 'pending' &&
+              latest.containsKey(entry.key) &&
+              latest[entry.key] != 'pending',
+        )) {
+          _activityRevision++;
+        }
         _dashboard = data;
         _walletNeedsReconciliation = false;
         _error = null;
@@ -215,7 +261,10 @@ class _CustomerHomeState extends State<CustomerHome>
       }
       setState(() => _error = failure.message);
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted) {
+        setState(() => _loading = false);
+        _schedulePendingRefresh();
+      }
     }
   }
 
@@ -224,7 +273,7 @@ class _CustomerHomeState extends State<CustomerHome>
       _tab = index;
       _activityOpened |= index == 1;
     });
-    if (index == 3 && widget.api != null) unawaited(_refresh());
+    if (widget.api != null) unawaited(_refresh());
   }
 
   Future<void> _openAccountPage(String page) async {
@@ -233,13 +282,19 @@ class _CustomerHomeState extends State<CustomerHome>
     if (api == null || token == null) return;
     await Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
-        builder: (_) => AccountSettingsScreen(
-          api: api,
-          token: token,
-          page: page,
-          user: _dashboard?['user'] as Map<String, dynamic>? ?? const {},
-          onSaved: _refresh,
-        ),
+        builder: (_) => page == 'biometrics'
+            ? BiometricSettingsScreen(
+                user: _dashboard?['user'] as Map<String, dynamic>? ?? const {},
+                rememberedSession: widget.protectWithDeviceAuth,
+                hasPasscode: _dashboard?['has_app_passcode'] == true,
+              )
+            : AccountSettingsScreen(
+                api: api,
+                token: token,
+                page: page,
+                user: _dashboard?['user'] as Map<String, dynamic>? ?? const {},
+                onSaved: _refresh,
+              ),
       ),
     );
   }

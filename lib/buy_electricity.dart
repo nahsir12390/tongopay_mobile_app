@@ -8,6 +8,7 @@ import 'app_theme.dart';
 import 'transaction_result_screen.dart';
 import 'wallet_payment_page.dart';
 import 'pending_bill_purchase.dart';
+import 'purchase_submission.dart';
 
 class BuyElectricityScreen extends StatefulWidget {
   const BuyElectricityScreen({
@@ -40,7 +41,6 @@ class _BuyElectricityScreenState extends State<BuyElectricityScreen> {
   Map<String, dynamic>? _verifiedCustomer;
   String _meterType = '1';
   String? _validationId;
-  String? _purchaseReference;
   String? _error;
   String? _notice;
   final _scroll = ScrollController();
@@ -54,25 +54,7 @@ class _BuyElectricityScreenState extends State<BuyElectricityScreen> {
   @override
   void initState() {
     super.initState();
-    _restorePendingPurchase();
     _loadProviders();
-  }
-
-  Future<void> _restorePendingPurchase() async {
-    try {
-      final reference = await PendingBillPurchase.read(
-        widget.userId,
-        'electricity',
-      );
-      if (!mounted || reference == null) return;
-      setState(() {
-        _purchaseReference = reference;
-        _notice = 'Checking your previous electricity payment before you start another.';
-      });
-      await _checkPurchaseStatus();
-    } on ApiFailure catch (failure) {
-      if (mounted) setState(() => _error = failure.message);
-    }
   }
 
   @override
@@ -84,8 +66,7 @@ class _BuyElectricityScreenState extends State<BuyElectricityScreen> {
   }
 
   Future<void> _loadProviders({bool forceRefresh = false}) async {
-    if (forceRefresh &&
-        (_loading || _verifying || _buying || _purchaseReference != null)) {
+    if (forceRefresh && (_loading || _verifying || _buying)) {
       return;
     }
     setState(() {
@@ -209,51 +190,6 @@ class _BuyElectricityScreenState extends State<BuyElectricityScreen> {
     return '${hex.substring(0, 8)}-${hex.substring(8, 12)}-${hex.substring(12, 16)}-${hex.substring(16, 20)}-${hex.substring(20)}';
   }
 
-  Future<bool> _checkPurchaseStatus() async {
-    final reference = _purchaseReference;
-    if (reference == null) return false;
-    final existing = await widget.api.send(
-      'GET',
-      'purchases/${Uri.encodeComponent(reference)}',
-      token: widget.token,
-    );
-    if (!mounted || existing['found'] != true) {
-      if (mounted) {
-        setState(
-          () => _notice = 'No saved payment was found yet. If you retry, TongoPay will reuse the same reference.',
-        );
-      }
-      return false;
-    }
-    final status = existing['status'] as String? ?? 'pending';
-    if (status != 'pending') {
-      _clearVerification();
-      _purchaseReference = null;
-      await PendingBillPurchase.clear(widget.userId, 'electricity');
-    }
-    if (!mounted) return true;
-    _showResult({
-      ...existing,
-      'reference': reference,
-      'kind': 'purchase',
-      'service': 'electricity',
-    });
-    return true;
-  }
-
-  void _showResult(Map<String, dynamic> item) {
-    final owner = widget.userId;
-    showTransactionResult(
-      context,
-      item: item,
-      api: widget.api,
-      token: widget.token,
-      refresh: widget.onPurchased,
-      freshForm: widget,
-      onResolved: () => PendingBillPurchase.clear(owner, 'electricity'),
-    );
-  }
-
   Future<void> _purchase() async {
     if (_buying) return;
     if (!widget.hasTransactionPin) {
@@ -268,7 +204,13 @@ class _BuyElectricityScreenState extends State<BuyElectricityScreen> {
       );
       return;
     }
-    if (_validationId == null || !_form.currentState!.validate()) return;
+    final validationId = _validationId;
+    final customer = _verifiedCustomer;
+    if (validationId == null ||
+        customer == null ||
+        !_form.currentState!.validate()) {
+      return;
+    }
     final faceValue = _faceValueKobo();
     if (faceValue == null) return;
     setState(() => _buying = true);
@@ -278,7 +220,7 @@ class _BuyElectricityScreenState extends State<BuyElectricityScreen> {
         'POST',
         'electricity/quote',
         token: widget.token,
-        body: {'face_value': '$faceValue', 'validation_id': _validationId!},
+        body: {'face_value': '$faceValue', 'validation_id': validationId},
       );
     } on ApiFailure catch (failure) {
       if (mounted) setState(() => _error = failure.message);
@@ -286,7 +228,7 @@ class _BuyElectricityScreenState extends State<BuyElectricityScreen> {
     } finally {
       if (mounted) setState(() => _buying = false);
     }
-    if (!mounted) return;
+    if (!mounted || _validationId != validationId) return;
     final quoted = quote['total'];
     final quoteReference = quote['quote_reference'];
     if (quoted is! int || quoteReference is! String) {
@@ -294,82 +236,57 @@ class _BuyElectricityScreenState extends State<BuyElectricityScreen> {
       return;
     }
 
-    final customer = _verifiedCustomer!;
-    final paymentPin = await Navigator.of(context).push<String>(
-      MaterialPageRoute(
-        builder: (_) => WalletPaymentPage(
-          title: 'Pay for electricity',
-          serviceLabel: 'Electricity provider',
-          bundle: customer['provider']?.toString() ?? 'Electricity',
-          customer: customer['customer_name']?.toString(),
-          recipient: customer['meter_number']?.toString() ?? _meter.text.trim(),
-          faceValue: faceValue,
-          total: quoted,
-          owner: widget.userId,
-        ),
-      ),
-    );
-    if (paymentPin == null || !mounted || _buying) return;
-
-    final retrying = _purchaseReference != null;
-
-    setState(() {
-      _buying = true;
-      _error = null;
-      _notice = null;
-    });
+    final reference = _newReference();
+    final owner = widget.userId;
+    setState(() => _buying = true);
     try {
-      if (retrying) {
-        await _checkPurchaseStatus();
-        return;
-      }
-      _purchaseReference ??= _newReference();
-      await PendingBillPurchase.save(
-        widget.userId,
-        'electricity',
-        _purchaseReference!,
+      final item = await Navigator.of(context).push<Map<String, dynamic>>(
+        MaterialPageRoute(
+          builder: (_) => WalletPaymentPage(
+            title: 'Pay for electricity',
+            serviceLabel: 'Electricity provider',
+            bundle: customer['provider']?.toString() ?? 'Electricity',
+            customer: customer['customer_name']?.toString(),
+            recipient:
+                customer['meter_number']?.toString() ?? _meter.text.trim(),
+            faceValue: faceValue,
+            total: quoted,
+            owner: widget.userId,
+            submit: (pin) => submitPurchase(
+              api: widget.api,
+              token: widget.token,
+              owner: owner,
+              service: 'electricity',
+              reference: reference,
+              body: {
+                'validation_id': validationId,
+                'amount': _amount.text.trim(),
+                'quoted_price': '$quoted',
+                'quote_reference': quoteReference,
+                'pin': pin,
+              },
+              details: {
+                'total': quoted,
+                'face_value': faceValue,
+                'fee': quoted - faceValue,
+                'phone': customer['meter_number'] ?? _meter.text.trim(),
+                'name': customer['provider'],
+              },
+            ),
+          ),
+        ),
       );
-      final result = await widget.api.send(
-        'POST',
-        'purchases/electricity',
+      if (!mounted || item == null) return;
+      showTransactionResult(
+        context,
+        item: item,
+        api: widget.api,
         token: widget.token,
-        body: {
-          'reference': _purchaseReference!,
-          'validation_id': _validationId!,
-          'amount': _amount.text.trim(),
-          'quoted_price': '$quoted',
-          'quote_reference': quoteReference,
-          'pin': paymentPin,
-        },
+        refresh: widget.onPurchased,
+        freshForm: widget,
+        onResolved: () =>
+            PendingBillPurchase.clear(owner, 'electricity', reference),
       );
-      if (!mounted) return;
-      final resultItem = <String, dynamic>{
-        'reference': _purchaseReference,
-        ...result,
-        'kind': 'purchase',
-        'service': 'electricity',
-      };
-      final status = result['status'] as String? ?? 'pending';
-      if (status != 'pending') {
-        _clearVerification();
-        _purchaseReference = null;
-        await PendingBillPurchase.clear(widget.userId, 'electricity');
-      } else {
-        _clearVerification();
-      }
-      if (!mounted) return;
-      _showResult(resultItem);
-    } on ApiFailure catch (failure) {
-      if (mounted && failure.status == null && _purchaseReference != null) {
-        _showResult({
-          'kind': 'purchase',
-          'service': 'electricity',
-          'reference': _purchaseReference,
-          'status': 'pending',
-        });
-        return;
-      }
-      if (mounted) setState(() => _error = failure.message);
     } finally {
       if (mounted) setState(() => _buying = false);
     }
@@ -390,6 +307,13 @@ class _BuyElectricityScreenState extends State<BuyElectricityScreen> {
               physics: const AlwaysScrollableScrollPhysics(),
               padding: AppTheme.pagePadding,
               children: [
+                PendingPurchaseLinks(
+                  owner: widget.userId,
+                  service: 'electricity',
+                  api: widget.api,
+                  token: widget.token,
+                  refresh: widget.onPurchased,
+                ),
                 if (!widget.hasTransactionPin)
                   const _ElectricityMessage(
                     'Set a transaction PIN in My account before purchasing.',
@@ -404,7 +328,7 @@ class _BuyElectricityScreenState extends State<BuyElectricityScreen> {
                   OutlinedButton.icon(
                     onPressed: widget.onAddMoney,
                     icon: const Icon(Icons.add),
-                    label: const Text('Add money'),
+                    label: const Text('Fund wallet'),
                   ),
                 if (_notice != null)
                   _ElectricityMessage(
@@ -412,45 +336,15 @@ class _BuyElectricityScreenState extends State<BuyElectricityScreen> {
                     warning: !_available || !_purchaseAvailable,
                   ),
                 if ((_catalogueFailed ||
-                        !_available ||
-                        !_purchaseAvailable ||
-                        _providers.isEmpty) &&
-                    _purchaseReference == null)
+                    !_available ||
+                    !_purchaseAvailable ||
+                    _providers.isEmpty))
                   OutlinedButton.icon(
                     onPressed: _verifying || _buying
                         ? null
                         : () => _loadProviders(forceRefresh: true),
                     icon: const Icon(Icons.refresh),
                     label: const Text('Refresh availability'),
-                  ),
-                if (_purchaseReference != null)
-                  OutlinedButton.icon(
-                    onPressed: _buying
-                        ? null
-                        : () async {
-                            setState(() {
-                              _buying = true;
-                              _error = null;
-                            });
-                            try {
-                              await _checkPurchaseStatus();
-                            } on ApiFailure catch (failure) {
-                              if (mounted) {
-                                setState(() => _error = failure.message);
-                              }
-                            } finally {
-                              if (mounted) setState(() => _buying = false);
-                            }
-                          },
-                    icon: _buying
-                        ? const SizedBox.square(
-                            dimension: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.refresh),
-                    label: Text(
-                      _buying ? 'Checking payment...' : 'Check payment status',
-                    ),
                   ),
                 _section('Meter details', Icons.bolt_outlined, [
                   DropdownButtonFormField<Map<String, dynamic>>(

@@ -515,6 +515,22 @@ class _ReceiptViewState extends State<ReceiptView> {
         .showSnackBar(SnackBar(content: Text(confirmation)));
   }
 
+  Widget _detail(BuildContext context, String label, String value) => Padding(
+    padding: const EdgeInsets.only(bottom: 12),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: Theme.of(context).textTheme.labelMedium
+              ?.copyWith(color: AppTheme.secondary),
+        ),
+        const SizedBox(height: 4),
+        Text(value, style: Theme.of(context).textTheme.bodyMedium),
+      ],
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
     final status = _item['status'] as String?;
@@ -531,36 +547,83 @@ class _ReceiptViewState extends State<ReceiptView> {
       body: ListView(
         padding: AppTheme.pagePadding,
         children: [
+          const Center(
+            child: Image(
+              image: AssetImage('assets/tongopay-mark.png'),
+              width: 64,
+              height: 40,
+              semanticLabel: 'TongoPay',
+            ),
+          ),
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.all(20),
+            decoration: const BoxDecoration(
+              color: tongoInk,
+              borderRadius: AppTheme.cardRadius,
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                CircleAvatar(
+                  backgroundColor: tongoMint,
+                  foregroundColor: tongoInk,
+                  child: Icon(_serviceIcon(_item)),
+                ),
+                const SizedBox(height: 14),
+                Text(
+                  title,
+                  style: Theme.of(context).textTheme.titleMedium
+                      ?.copyWith(color: Colors.white),
+                ),
+                if (amount is int) ...[
+                  const SizedBox(height: 6),
+                  MoneyText(
+                    amount,
+                    style: Theme.of(context).textTheme.headlineLarge
+                        ?.copyWith(color: Colors.white),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
           Card(
+            margin: EdgeInsets.zero,
             child: Padding(
               padding: AppTheme.pagePadding,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Icon(_serviceIcon(_item), color: tongoGreen),
-                  const SizedBox(height: 12),
-                  if (amount is int)
-                    MoneyText(
-                      amount,
-                      style: Theme.of(context).textTheme.headlineLarge,
-                    ),
-                  if (_item['kind'] != 'adjustment') StatusLabel(status),
-                  const SizedBox(height: 16),
-                  SummaryLine('Transaction', title),
+                  if (_item['kind'] != 'adjustment') ...[
+                    StatusLabel(status),
+                    const Divider(height: 24),
+                  ],
                   if (date != null)
-                    SummaryLine(
-                      'Date',
+                    _detail(
+                      context,
+                      'Date and time',
                       '${MaterialLocalizations.of(context).formatMediumDate(date)} · ${MaterialLocalizations.of(context).formatTimeOfDay(TimeOfDay.fromDateTime(date))}',
                     ),
-                  if (provider.isNotEmpty) SummaryLine('Provider', provider),
-                  if (recipient.isNotEmpty) SummaryLine('Recipient', recipient),
+                  if (provider.isNotEmpty)
+                    _detail(context, 'Provider', provider),
+                  if (recipient.isNotEmpty)
+                    _detail(context, 'Recipient', recipient),
                   if (reference != null) ...[
-                    const SizedBox(height: 8),
-                    const Text('Reference'),
-                    SelectableText(reference),
+                    const Divider(height: 24),
+                    Text(
+                      'Reference',
+                      style: Theme.of(context).textTheme.labelMedium
+                          ?.copyWith(color: AppTheme.secondary),
+                    ),
+                    const SizedBox(height: 4),
+                    SelectableText(
+                      reference,
+                      style: Theme.of(context).textTheme.bodyMedium,
+                    ),
                     TextButton.icon(
                       onPressed: () => _copy(reference, 'Reference copied'),
-                      icon: const Icon(Icons.copy_outlined),
+                      icon: const Icon(Icons.copy_outlined, size: 18),
                       label: const Text('Copy reference'),
                     ),
                   ],
