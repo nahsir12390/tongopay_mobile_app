@@ -587,7 +587,7 @@ class _DataPlanGrid extends StatelessWidget {
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
       final largeText = MediaQuery.textScalerOf(context).scale(14) > 17;
-      final count = largeText ? 1 : 2;
+      final count = largeText || constraints.maxWidth < 340 ? 1 : 2;
       final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
       return GridView.builder(
         shrinkWrap: true,
@@ -763,7 +763,8 @@ class _ContactPickerSheetState extends State<_ContactPickerSheet> {
         MediaQuery.viewInsetsOf(context).bottom + 16,
       ),
       child: SizedBox(
-        height: MediaQuery.sizeOf(context).height * 0.72,
+        height: (MediaQuery.sizeOf(context).height -
+                MediaQuery.viewInsetsOf(context).bottom) * 0.72,
         child: Column(
           children: [
             Text(
