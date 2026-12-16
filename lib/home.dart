@@ -17,6 +17,7 @@ import 'buy_data.dart';
 import 'buy_electricity.dart';
 import 'device_session.dart';
 import 'wallet_funding.dart';
+import 'support.dart';
 
 export 'app_theme.dart' show tongoInk, tongoMint, tongoGreen;
 
@@ -535,6 +536,7 @@ class _CustomerHomeState extends State<CustomerHome>
           hasAppPasscode: _dashboard?['has_app_passcode'] == true,
           onOpenPage: _openAccountPage,
           onSignOut: _confirmSignOut,
+          whatsappCommunity: whatsappCommunityUri(_dashboard?['support']),
         )
       else
         const PreviewPage(title: 'Account', icon: Icons.person_outline),
@@ -553,6 +555,19 @@ class _CustomerHomeState extends State<CustomerHome>
           ),
         ),
       ),
+      floatingActionButton: connected && !_appLocked && _tab == 0 &&
+              whatsappSupportUri(_dashboard?['support']) != null
+          ? FloatingActionButton(
+              heroTag: 'whatsapp-support',
+              tooltip: 'Chat with WhatsApp support',
+              backgroundColor: const Color(0xFF128C4A),
+              foregroundColor: Colors.white,
+              onPressed: () => openExternalLink(
+                context, whatsappSupportUri(_dashboard?['support'])!,
+              ),
+              child: const Icon(Icons.chat_outlined),
+            )
+          : null,
       bottomNavigationBar: NavigationBar(
         animationDuration: MediaQuery.disableAnimationsOf(context)
             ? Duration.zero
