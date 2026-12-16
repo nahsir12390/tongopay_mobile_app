@@ -82,3 +82,24 @@ class _SupportScreen extends StatelessWidget {
     ),
   );
 }
+
+Uri? whatsappSupportUri(Object? settings) {
+  if (settings is! Map) return null;
+  final number = settings['whatsapp_number'];
+  if (number is! String || !RegExp(r'^[1-9][0-9]{9,14}$').hasMatch(number)) {
+    return null;
+  }
+  return Uri.https('wa.me', '/$number', {
+    'text': 'Hello TongoPay Support, I need assistance.',
+  });
+}
+
+Uri? whatsappCommunityUri(Object? settings) {
+  if (settings is! Map) return null;
+  final link = settings['whatsapp_community_url'];
+  if (link is! String ||
+      !RegExp(r'^https://chat\.whatsapp\.com/[A-Za-z0-9_-]+$').hasMatch(link)) {
+    return null;
+  }
+  return Uri.tryParse(link);
+}
