@@ -13,6 +13,7 @@ class AccountPage extends StatelessWidget {
     required this.hasAppPasscode,
     required this.onOpenPage,
     required this.onSignOut,
+    this.whatsappCommunity,
   });
 
   final Map<String, dynamic> user;
@@ -21,6 +22,7 @@ class AccountPage extends StatelessWidget {
   final bool hasAppPasscode;
   final ValueChanged<String> onOpenPage;
   final VoidCallback onSignOut;
+  final Uri? whatsappCommunity;
 
   @override
   Widget build(BuildContext context) {
@@ -137,6 +139,15 @@ class AccountPage extends StatelessWidget {
                 onTap: () => openSupport(context),
               ),
               const Divider(indent: 56),
+              if (whatsappCommunity != null) ...[
+                _AccountLink(
+                  icon: Icons.groups_outlined,
+                  title: 'Join WhatsApp community',
+                  subtitle: 'Updates, announcements and offers',
+                  onTap: () => openExternalLink(context, whatsappCommunity!),
+                ),
+                const Divider(indent: 56),
+              ],
               _AccountLink(
                 icon: Icons.description_outlined,
                 title: 'Terms and conditions',
