@@ -693,7 +693,8 @@ class _AirtimeContactPickerState extends State<_AirtimeContactPicker> {
         MediaQuery.viewInsetsOf(context).bottom + 16,
       ),
       child: SizedBox(
-        height: MediaQuery.sizeOf(context).height * 0.72,
+        height: (MediaQuery.sizeOf(context).height -
+                MediaQuery.viewInsetsOf(context).bottom) * 0.72,
         child: Column(
           children: [
             Text(

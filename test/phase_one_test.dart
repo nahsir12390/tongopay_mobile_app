@@ -90,6 +90,7 @@ void main() {
     addTearDown(() => GoogleSignInPlatform.instance = originalPlatform);
     final api = _TestApi();
     await tester.pumpWidget(MaterialApp(home: SignInScreen(api: api)));
+    await tester.pumpAndSettle();
     final start = find.text('Continue with Google');
     await tester.ensureVisible(start);
     await tester.pumpAndSettle();
@@ -107,6 +108,7 @@ void main() {
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final api = _TestApi();
     await tester.pumpWidget(MaterialApp(home: SignInScreen(api: api)));
+    await tester.pumpAndSettle();
     final signUp = find.text('Create an account');
     await tester.ensureVisible(signUp);
     await tester.tap(signUp);
@@ -145,6 +147,7 @@ void main() {
   ) async {
     final api = _TestApi();
     await tester.pumpWidget(MaterialApp(home: SignInScreen(api: api)));
+    await tester.pumpAndSettle();
     final fields = find.byType(TextField);
     await tester.enterText(fields.first, 'test-customer');
     await tester.enterText(fields.last, 'test-password');

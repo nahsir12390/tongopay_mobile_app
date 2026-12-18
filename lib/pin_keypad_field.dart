@@ -122,7 +122,7 @@ class PinKeypadField extends StatelessWidget {
                                         horizontal: 5,
                                       ),
                                       child: SizedBox(
-                                        height: 64,
+                                        height: MediaQuery.sizeOf(context).height < 650 ? 48 : 64,
                                         child: key == ' '
                                             ? const SizedBox()
                                             : key == '<'

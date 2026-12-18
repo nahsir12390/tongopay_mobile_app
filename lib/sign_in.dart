@@ -28,6 +28,7 @@ class _SignInScreenState extends State<SignInScreen> {
   bool _busy = false;
   bool _deviceUnlockEnabled = false;
   bool _hasSavedSession = false;
+  bool _loadingSignIn = true;
   bool _passcodeOnly = false;
   bool _hasAppPasscode = false;
   bool _showCredentials = false;
@@ -41,11 +42,19 @@ class _SignInScreenState extends State<SignInScreen> {
   @override
   void initState() {
     super.initState();
-    _restoreDeviceSession();
+    _loadSignInOptions();
     if (widget.openRegistration) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _openSignUp();
       });
+    }
+  }
+
+  Future<void> _loadSignInOptions() async {
+    try {
+      await _restoreDeviceSession();
+    } finally {
+      if (mounted) setState(() => _loadingSignIn = false);
     }
   }
 
@@ -72,23 +81,26 @@ class _SignInScreenState extends State<SignInScreen> {
         passcodeOnly = true;
       }
       if (!mounted || _busy) return;
-      _passcodeOnly = passcodeOnly;
+      bool hasPasscode = false;
+      try {
+        final result = await _api
+            .send('GET', 'account/app-passcode/verify', token: token)
+            .timeout(const Duration(seconds: 5), onTimeout: () => {});
+        hasPasscode = result['has_app_passcode'] == true;
+      } on ApiFailure catch (failure) {
+        if (failure.status == 401) {
+          await _forgetExpiredSession(token);
+          return;
+        }
+      }
+      if (!mounted) return;
       setState(() {
+        _passcodeOnly = passcodeOnly;
         _deviceUnlockEnabled = true;
         _hasSavedSession = true;
+        _hasAppPasscode = hasPasscode;
+        if (passcodeOnly && !hasPasscode) _showCredentials = true;
       });
-      try {
-        final result = await _api.send(
-          'GET',
-          'account/app-passcode/verify',
-          token: token,
-        );
-        if (mounted && _hasSavedSession) {
-          setState(() => _hasAppPasscode = result['has_app_passcode'] == true);
-        }
-      } on ApiFailure catch (failure) {
-        if (failure.status == 401) await _forgetExpiredSession(token);
-      }
       return;
     }
     setState(() {
@@ -395,6 +407,16 @@ class _SignInScreenState extends State<SignInScreen> {
 
   @override
   Widget build(BuildContext context) {
+    if (_loadingSignIn) {
+      return const Scaffold(
+        backgroundColor: AppTheme.background,
+        body: Center(
+          child: CircularProgressIndicator(
+            semanticsLabel: 'Loading sign-in options',
+          ),
+        ),
+      );
+    }
     return Scaffold(
       backgroundColor: AppTheme.background,
       body: SafeArea(

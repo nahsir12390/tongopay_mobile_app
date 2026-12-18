@@ -47,11 +47,38 @@ class _BuyDataScreenState extends State<BuyDataScreen> {
   List<Map<String, dynamic>> _plans = [];
   String? _network;
   String? _planId;
+  String? _dataType;
+
+  static final _allowancePattern = RegExp(
+    r'(\d+(?:\.\d+)?)\s*(KB|MB|GB|TB)\b',
+    caseSensitive: false,
+  );
+
+  double _planAllowance(Map<String, dynamic> plan) {
+    final match =
+        _allowancePattern.firstMatch(plan['size']?.toString() ?? '') ??
+        _allowancePattern.firstMatch(plan['name']?.toString() ?? '');
+    if (match == null) return double.infinity;
+    final multiplier = switch (match[2]!.toUpperCase()) {
+      'KB' => 1,
+      'MB' => 1024,
+      'GB' => 1024 * 1024,
+      _ => 1024 * 1024 * 1024,
+    };
+    return double.parse(match[1]!) * multiplier;
+  }
+
+  String _planType(Map<String, dynamic> plan) {
+    final type = (plan['type'] ?? plan['plan_type'])?.toString().trim();
+    return type == null || type.isEmpty ? 'Other plans' : type;
+  }
+
   String? _error;
   String? _notice;
   final _scroll = ScrollController();
   bool _loadingNetworks = true;
   bool _loadingPlans = false;
+  int _plansRequest = 0;
   bool _networkWasDetected = false;
   bool _buying = false;
   bool? _selfRecipient;
@@ -95,6 +122,7 @@ class _BuyDataScreenState extends State<BuyDataScreen> {
           _network = null;
           _plans = [];
           _planId = null;
+          _dataType = null;
         }
         _loadingNetworks = false;
         _notice = data['data_available'] == false
@@ -122,19 +150,23 @@ class _BuyDataScreenState extends State<BuyDataScreen> {
   }) async {
     if (_buying) return;
     final sameNetwork = network == _network;
-    if (sameNetwork && (_plans.isNotEmpty || _loadingPlans)) return;
+    if (sameNetwork && !forceRefresh && (_plans.isNotEmpty || _loadingPlans)) {
+      return;
+    }
     if (!sameNetwork) {
       setState(() {
         _network = network;
         _networkWasDetected = automatic;
         _plans = [];
         _planId = null;
+        _dataType = null;
         _loadingPlans = false;
         _error = null;
         _notice = null;
       });
     }
     if (!loadPlans) return;
+    final request = ++_plansRequest;
     setState(() {
       _loadingPlans = true;
       _error = null;
@@ -151,18 +183,25 @@ class _BuyDataScreenState extends State<BuyDataScreen> {
       if (plans is! List) {
         throw const ApiFailure('Could not load data bundles.');
       }
-      if (!mounted || _network != network) return;
+      if (!mounted || _network != network || request != _plansRequest) return;
       final available = plans.whereType<Map<String, dynamic>>().toList();
+      final ordered = available.asMap().entries.toList()
+        ..sort((left, right) {
+          final byAllowance = _planAllowance(left.value)
+              .compareTo(_planAllowance(right.value));
+          return byAllowance == 0 ? left.key.compareTo(right.key) : byAllowance;
+        });
       setState(() {
-        _plans = available;
+        _plans = ordered.map((entry) => entry.value).toList();
         _planId = null;
+        _dataType = null;
         _loadingPlans = false;
         _notice = available.isEmpty
             ? 'No data bundles are currently available for $network.'
             : null;
       });
     } on ApiFailure catch (failure) {
-      if (mounted && _network == network) {
+      if (mounted && _network == network && request == _plansRequest) {
         setState(() {
           _error = failure.message;
           _loadingPlans = false;
@@ -179,6 +218,7 @@ class _BuyDataScreenState extends State<BuyDataScreen> {
           _network = null;
           _plans = [];
           _planId = null;
+          _dataType = null;
           _networkWasDetected = false;
           _loadingPlans = false;
           _notice = null;
@@ -515,14 +555,41 @@ class _BuyDataScreenState extends State<BuyDataScreen> {
                         const SizedBox(height: 12),
                         if (_loadingPlans)
                           const Center(child: CircularProgressIndicator())
-                        else if (_plans.isNotEmpty)
-                          _DataPlanGrid(
-                            plans: _plans,
-                            selectedPlanId: _planId,
-                            onSelected: (plan) => setState(() {
-                              _planId = plan['id'] as String?;
-                            }),
+                        else if (_plans.isNotEmpty) ...[
+                          DropdownButtonFormField<String>(
+                            key: ValueKey((_network, _dataType)),
+                            initialValue: _dataType,
+                            isExpanded: true,
+                            decoration: const InputDecoration(
+                              labelText: 'Select Data Type',
+                            ),
+                            items: [
+                              for (final type in _plans.map(_planType).toSet())
+                                DropdownMenuItem(
+                                  value: type,
+                                  child: Text(type),
+                                ),
+                            ],
+                            onChanged: _buying
+                                ? null
+                                : (type) => setState(() {
+                                    _dataType = type;
+                                    _planId = null;
+                                  }),
                           ),
+                          if (_dataType != null) ...[
+                            const SizedBox(height: 12),
+                            _DataPlanGrid(
+                              plans: _plans
+                                  .where((plan) => _planType(plan) == _dataType)
+                                  .toList(),
+                              selectedPlanId: _planId,
+                              onSelected: (plan) => setState(() {
+                                _planId = plan['id'] as String?;
+                              }),
+                            ),
+                          ],
+                        ],
                         const SizedBox(height: 16),
                         FilledButton.icon(
                           onPressed: _buying || _planId == null
@@ -587,151 +654,144 @@ class _DataPlanGrid extends StatelessWidget {
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
       final largeText = MediaQuery.textScalerOf(context).scale(14) > 17;
-      final count = largeText ? 1 : 2;
-      final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
-      return GridView.builder(
-        shrinkWrap: true,
-        physics: const NeverScrollableScrollPhysics(),
-        itemCount: plans.length,
-        gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-          crossAxisCount: count,
-          crossAxisSpacing: 10,
-          mainAxisSpacing: 10,
-          // Extra vertical room prevents the price row overflowing on narrow
-          // phones, where the two-column cards are short.
-          mainAxisExtent: 48 + 90 * scale,
-        ),
-        itemBuilder: (context, index) {
-          final plan = plans[index];
+      final count = largeText || constraints.maxWidth < 220 ? 1 : 2;
+      const gap = 10.0;
+      final cardWidth = (constraints.maxWidth - gap * (count - 1)) / count;
+      return Wrap(
+        spacing: gap,
+        runSpacing: gap,
+        children: plans.map((plan) {
           final id = plan['id'] as String?;
           final selected = id == selectedPlanId;
           final price = plan['price'];
           final size = '${plan['size'] ?? plan['name'] ?? 'Data bundle'}';
-          final type = '${plan['plan_type'] ?? 'Data'}';
+          final type = '${plan['type'] ?? plan['plan_type'] ?? 'Data'}';
           final validity = '${plan['validity'] ?? ''}';
-          return InkWell(
-            onTap: () => onSelected(plan),
-            borderRadius: BorderRadius.circular(16),
-            child: AnimatedContainer(
-              duration: MediaQuery.disableAnimationsOf(context)
-                  ? Duration.zero
-                  : const Duration(milliseconds: 150),
-              padding: const EdgeInsets.all(10),
-              decoration: BoxDecoration(
-                color: selected ? const Color(0xFFE8FAF2) : Colors.white,
-                borderRadius: BorderRadius.circular(18),
-                boxShadow: selected
-                    ? const [
-                        BoxShadow(
-                          color: Color(0x1805705F),
-                          blurRadius: 12,
-                          offset: Offset(0, 4),
-                        ),
-                      ]
-                    : null,
-                border: Border.all(
-                  color: selected
-                      ? const Color(0xFF079477)
-                      : const Color(0xFFE1EAE7),
-                  width: selected ? 1.8 : 1,
+          return SizedBox(
+            width: cardWidth,
+            child: InkWell(
+              onTap: () => onSelected(plan),
+              borderRadius: BorderRadius.circular(16),
+              child: AnimatedContainer(
+                duration: MediaQuery.disableAnimationsOf(context)
+                    ? Duration.zero
+                    : const Duration(milliseconds: 150),
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: selected ? const Color(0xFFE8FAF2) : Colors.white,
+                  borderRadius: BorderRadius.circular(18),
+                  boxShadow: selected
+                      ? const [
+                          BoxShadow(
+                            color: Color(0x1805705F),
+                            blurRadius: 12,
+                            offset: Offset(0, 4),
+                          ),
+                        ]
+                      : null,
+                  border: Border.all(
+                    color: selected
+                        ? const Color(0xFF079477)
+                        : const Color(0xFFE1EAE7),
+                    width: selected ? 1.8 : 1,
+                  ),
                 ),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Flexible(
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 4,
-                          ),
-                          decoration: BoxDecoration(
-                            color: const Color(0xFFEAF3F0),
-                            borderRadius: BorderRadius.circular(20),
-                          ),
-                          child: Text(
-                            type,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: Color(0xFF526B64),
-                              fontSize: 10,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      Icon(
-                        selected
-                            ? Icons.check_circle
-                            : Icons.radio_button_unchecked,
-                        color: selected
-                            ? const Color(0xFF07866E)
-                            : const Color(0xFFCCD9D5),
-                        size: 19,
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 5),
-                  Text(
-                    size,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      color: Color(0xFF103743),
-                      fontSize: 17,
-                      height: 1.1,
-                      fontWeight: FontWeight.w800,
-                    ),
-                  ),
-                  if (validity.isNotEmpty) ...[
-                    const SizedBox(height: 3),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
                     Row(
+                      mainAxisSize: MainAxisSize.min,
                       children: [
-                        const Icon(
-                          Icons.schedule_rounded,
-                          size: 13,
-                          color: Color(0xFF73847F),
-                        ),
-                        const SizedBox(width: 4),
-                        Expanded(
-                          child: Text(
-                            validity,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              color: Color(0xFF73847F),
-                              fontSize: 11,
-                              fontWeight: FontWeight.w500,
+                        Flexible(
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 4,
+                            ),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFFEAF3F0),
+                              borderRadius: BorderRadius.circular(20),
+                            ),
+                            child: Text(
+                              type,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Color(0xFF526B64),
+                                fontSize: 10,
+                                fontWeight: FontWeight.w700,
+                              ),
                             ),
                           ),
+                        ),
+                        const SizedBox(width: 6),
+                        Icon(
+                          selected
+                              ? Icons.check_circle
+                              : Icons.radio_button_unchecked,
+                          color: selected
+                              ? const Color(0xFF07866E)
+                              : const Color(0xFFCCD9D5),
+                          size: 19,
                         ),
                       ],
                     ),
-                  ],
-                  const Spacer(),
-                  if (price is int)
+                    const SizedBox(height: 5),
                     Text(
-                      formatNaira(price),
+                      size,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      softWrap: false,
                       style: const TextStyle(
-                        color: Color(0xFF05705F),
-                        fontSize: 15,
+                        color: Color(0xFF103743),
+                        fontSize: 17,
                         height: 1.1,
                         fontWeight: FontWeight.w800,
                       ),
                     ),
-                ],
+                    if (validity.isNotEmpty) ...[
+                      const SizedBox(height: 3),
+                      Row(
+                        children: [
+                          const Icon(
+                            Icons.schedule_rounded,
+                            size: 13,
+                            color: Color(0xFF73847F),
+                          ),
+                          const SizedBox(width: 4),
+                          Expanded(
+                            child: Text(
+                              validity,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: Color(0xFF73847F),
+                                fontSize: 11,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                    const SizedBox(height: 10),
+                    if (price is int)
+                      Text(
+                        formatNaira(price),
+                        softWrap: true,
+                        style: const TextStyle(
+                          color: Color(0xFF05705F),
+                          fontSize: 15,
+                          height: 1.1,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                  ],
+                ),
               ),
             ),
           );
-        },
+        }).toList(),
       );
     },
   );
@@ -763,7 +823,10 @@ class _ContactPickerSheetState extends State<_ContactPickerSheet> {
         MediaQuery.viewInsetsOf(context).bottom + 16,
       ),
       child: SizedBox(
-        height: MediaQuery.sizeOf(context).height * 0.72,
+        height:
+            (MediaQuery.sizeOf(context).height -
+                MediaQuery.viewInsetsOf(context).bottom) *
+            0.72,
         child: Column(
           children: [
             Text(

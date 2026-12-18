@@ -285,6 +285,8 @@ class _CustomerHomeState extends State<CustomerHome>
       MaterialPageRoute<void>(
         builder: (_) => page == 'biometrics'
             ? BiometricSettingsScreen(
+                api: widget.api!,
+                token: widget.token!,
                 user: _dashboard?['user'] as Map<String, dynamic>? ?? const {},
                 rememberedSession: widget.protectWithDeviceAuth,
                 hasPasscode: _dashboard?['has_app_passcode'] == true,
@@ -555,15 +557,18 @@ class _CustomerHomeState extends State<CustomerHome>
           ),
         ),
       ),
-      floatingActionButton: connected && !_appLocked && _tab == 0 &&
+      floatingActionButton:
+          connected &&
+              !_appLocked &&
               whatsappSupportUri(_dashboard?['support']) != null
           ? FloatingActionButton(
-              heroTag: 'whatsapp-support',
+              heroTag: 'customer-support',
               tooltip: 'Chat with WhatsApp support',
               backgroundColor: const Color(0xFF128C4A),
               foregroundColor: Colors.white,
               onPressed: () => openExternalLink(
-                context, whatsappSupportUri(_dashboard?['support'])!,
+                context,
+                whatsappSupportUri(_dashboard?['support'])!,
               ),
               child: const Icon(Icons.chat_outlined),
             )
@@ -649,7 +654,7 @@ class _DeviceUnlockGateState extends State<_DeviceUnlockGate> {
       backgroundColor: const Color(0xFFF0F8F4),
       body: SafeArea(
         child: Center(
-          child: Padding(
+          child: SingleChildScrollView(
             padding: const EdgeInsets.all(28),
             child: Column(
               mainAxisSize: MainAxisSize.min,

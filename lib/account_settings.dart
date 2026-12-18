@@ -43,7 +43,6 @@ class _AccountSettingsScreenState extends State<AccountSettingsScreen> {
   String? _error;
   bool _busy = false;
   bool _showSecrets = false;
-  bool _enableBiometrics = false;
 
   bool get _profile => widget.page == 'profile';
   bool get _transactionPin => widget.page == 'transaction-pin';
@@ -115,9 +114,6 @@ class _AccountSettingsScreenState extends State<AccountSettingsScreen> {
       if (_transactionPin && PaymentBiometrics.supported && owner is int) {
         try {
           await PaymentBiometrics.disable(owner);
-          if (_enableBiometrics) {
-            await PaymentBiometrics.enable(owner, _pin.text);
-          }
         } on Exception {
           savedMessage =
               'PIN saved. Biometric payment setup could not be updated.';
@@ -273,20 +269,6 @@ class _AccountSettingsScreenState extends State<AccountSettingsScreen> {
               ),
             ),
           ],
-          if (_transactionPin &&
-              PaymentBiometrics.supported &&
-              widget.user['id'] is int)
-            SwitchListTile(
-              contentPadding: EdgeInsets.zero,
-              value: _enableBiometrics,
-              onChanged: _busy
-                  ? null
-                  : (value) => setState(() => _enableBiometrics = value),
-              title: const Text('Enable biometric payments'),
-              subtitle: const Text(
-                'Use biometrics on this device after saving your new PIN.',
-              ),
-            ),
           const SizedBox(height: 20),
           FilledButton.icon(
             onPressed: _busy ? null : _save,

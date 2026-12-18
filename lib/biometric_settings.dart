@@ -1,3 +1,8 @@
+import 'package:local_auth/local_auth.dart';
+
+import 'api.dart';
+import 'pin_keypad_field.dart';
+
 import 'package:material_ui/material_ui.dart';
 
 import 'app_components.dart';
@@ -9,11 +14,15 @@ class BiometricSettingsScreen extends StatefulWidget {
   const BiometricSettingsScreen({
     super.key,
     required this.user,
+    required this.api,
+    required this.token,
     required this.rememberedSession,
     required this.hasPasscode,
   });
 
   final Map<String, dynamic> user;
+  final TongoPayApi api;
+  final String token;
   final bool rememberedSession;
   final bool hasPasscode;
 
@@ -49,10 +58,12 @@ class _BiometricSettingsScreenState extends State<BiometricSettingsScreen> {
     });
     try {
       await change();
-      if (mounted) {
+      if (mounted && message.isNotEmpty) {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text(message)));
       }
+    } on ApiFailure catch (failure) {
+      if (mounted) setState(() => _error = failure.message);
     } on Exception {
       if (mounted) {
         setState(() => _error = 'Could not update biometrics. Try again.');
@@ -98,7 +109,7 @@ class _BiometricSettingsScreenState extends State<BiometricSettingsScreen> {
                 leading: const Icon(Icons.lock_outline),
                 title: const Text('Turn off biometric payments'),
                 subtitle: const Text(
-                  'Use your transaction PIN to approve purchases. You can enable biometrics again from Transaction PIN settings.',
+                  'Use your transaction PIN to approve purchases.',
                 ),
                 onTap: _busy
                     ? null
@@ -106,6 +117,52 @@ class _BiometricSettingsScreenState extends State<BiometricSettingsScreen> {
                         () => PaymentBiometrics.disable(owner),
                         'Use your transaction PIN for payments.',
                       ),
+              ),
+            ),
+          if (PaymentBiometrics.supported && owner is int)
+            Card(
+              child: ListTile(
+                leading: const Icon(Icons.fingerprint),
+                title: const Text('Enable biometric payments'),
+                onTap: _busy
+                    ? null
+                    : () => _save(() async {
+                        final pin = await PinKeypadField.showFourDigitKeypad(
+                          context,
+                          title: 'Enter existing transaction PIN',
+                        );
+                        if (!mounted || pin == null) return;
+                        final result = await widget.api.send(
+                          'POST',
+                          'account/transaction-pin/verify',
+                          token: widget.token,
+                          body: {'pin': pin},
+                        );
+                        if (!mounted) return;
+                        if (result['verified'] != true) {
+                          throw const ApiFailure('PIN verification failed.');
+                        }
+                        final approved = await LocalAuthentication()
+                            .authenticate(
+                              localizedReason: 'Enable biometric payments',
+                              biometricOnly: true,
+                            );
+                        if (!approved) {
+                          throw const ApiFailure(
+                            'Biometric verification was not completed.',
+                          );
+                        }
+                        if (mounted) {
+                          await PaymentBiometrics.enable(owner, pin);
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('Biometric payments enabled.'),
+                              ),
+                            );
+                          }
+                        }
+                      }, ''),
               ),
             ),
           if (_error != null) MessageState(_error!, icon: Icons.error_outline),
